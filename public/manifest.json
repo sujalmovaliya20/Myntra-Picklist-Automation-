@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Myntra Picklist Automation",
+  "version": "1.0.0",
+  "description": "Chrome extension skeleton for Myntra Picklist Automation",
+  "action": {
+    "default_popup": "index.html",
+    "default_title": "Myntra Automation"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://mdirect.myntrainfo.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting",
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://mdirect.myntrainfo.com/*"
+  ]
+}
