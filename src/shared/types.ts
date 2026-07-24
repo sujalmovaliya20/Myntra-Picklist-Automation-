@@ -81,7 +81,9 @@ export type MessageType =
   | 'AUTOMATION_STATUS_CHANGE'
   | 'CHECK_SUBSCRIPTION'
   | 'GET_SESSION'
-  | 'LOGOUT';
+  | 'LOGOUT'
+  | 'GET_SELLER_CONTEXT'
+  | 'SELLER_CONTEXT_UPDATED';
 
 export interface ExtensionMessage<T = any> {
   type: MessageType;
@@ -102,4 +104,13 @@ export interface SubscriptionInfo {
   valid: boolean;
   daysLeft: number;
 }
+
+export interface SellerContext {
+  status: 'CONNECTED' | 'NOT_LOGGED_IN' | 'NO_TAB' | 'ERROR';
+  storePartnerId?: string;
+  warehouseId?: string;
+  sellerId?: string;
+  error?: string;
+}
+
 

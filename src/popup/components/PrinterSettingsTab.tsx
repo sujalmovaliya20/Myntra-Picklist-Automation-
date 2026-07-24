@@ -1,46 +1,108 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { PrinterSettings } from '../../shared/types';
+import {
+  connectQZ,
+  fetchInstalledPrinters,
+  printRawLabel,
+  printPDFLabel,
+} from '../../shared/qz-helper';
 
 interface Props {
   settings: PrinterSettings;
   onChange: (field: keyof PrinterSettings, value: any) => void;
 }
 
+interface LogEntry {
+  time: string;
+  msg: string;
+  type: 'info' | 'error' | 'success';
+}
+
 const PrinterSettingsTab: React.FC<Props> = ({ settings, onChange }) => {
   const [isScanning, setIsScanning] = useState(false);
   const [testPrintStatus, setTestPrintStatus] = useState<'idle' | 'printing' | 'success' | 'error'>('idle');
-  const [printers, setPrinters] = useState<{ id: string; name: string }[]>([
-    { id: 'zebra-zdc-420', name: 'Zebra ZDC-420 (USB-001)' },
-    { id: 'tsc-te244', name: 'TSC TE244 (USB-002)' },
-  ]);
+  const [printers, setPrinters] = useState<string[]>([]);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
 
-  const handleScanPrinters = () => {
-    setIsScanning(true);
-    setTimeout(() => {
-      setPrinters([
-        { id: 'zebra-zdc-420', name: 'Zebra ZDC-420 (USB-001)' },
-        { id: 'tsc-te244', name: 'TSC TE244 (USB-002)' },
-        { id: 'network-printer-wh', name: 'Warehouse Network Zebra (192.168.1.150)' },
-      ]);
-      setIsScanning(false);
-    }, 1500);
+  const logActivity = (msg: string, type: 'info' | 'error' | 'success' = 'info') => {
+    const time = new Date().toLocaleTimeString();
+    setLogs((prev) => [{ time, msg, type }, ...prev].slice(0, 8)); // keep last 8 entries
   };
 
-  const handleTestPrint = () => {
+  const loadPrinters = async (quiet = false) => {
+    if (!quiet) setIsScanning(true);
+    try {
+      if (!quiet) logActivity('Contacting local QZ Tray service...', 'info');
+      await connectQZ();
+      const list = await fetchInstalledPrinters();
+      setPrinters(list);
+      if (!quiet) logActivity(`Scan completed. Found ${list.length} active printer(s).`, 'success');
+    } catch (err: any) {
+      setPrinters([]);
+      logActivity(err.message || 'Could not connect to QZ Tray instance.', 'error');
+    } finally {
+      if (!quiet) setIsScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    // Attempt QZ handshake on component mount quietly
+    loadPrinters(true);
+  }, []);
+
+  const handleTestPrint = async () => {
     if (!settings.deviceId) {
       setTestPrintStatus('error');
+      logActivity('Test print aborted: No printer selected.', 'error');
       setTimeout(() => setTestPrintStatus('idle'), 2000);
       return;
     }
+
     setTestPrintStatus('printing');
-    setTimeout(() => {
+    logActivity(`Sending sample test label to printer [${settings.deviceId}]...`, 'info');
+
+    try {
+      if (settings.labelFormat === 'zpl') {
+        const testZpl = `^XA
+^FX Top Header
+^CF0,50
+^FO50,50^FDMyntra Automation^FS
+^CF0,25
+^FO50,120^FDFlow: Direct Thermal Print^FS
+^FO50,155^FDPrinter: ${settings.deviceId}^FS
+^FO50,190^FDResolution: ${settings.dpi} DPI^FS
+^BY2,3,80
+^FO50,230^BCN,80,Y,N,N
+^FDTEST-LABEL-09876^FS
+^XZ`;
+        await printRawLabel(settings.deviceId, testZpl);
+        logActivity('ZPL print job processed successfully.', 'success');
+      } else if (settings.labelFormat === 'pdf') {
+        // Minimal valid single-page base64 PDF
+        const testPdfBase64 = 
+          'JVBERi0xLjMKMSAwIG9iagogIDw8IC9UeXBlIC9DYXRhbG9nCiAgICAgL1BhZ2VzIDIgMCBSCgogID4+CmVuZG9iagoyIDAgb2JqCiAgPDwgL1R5cGUgL1BhZ2VzCiAgICAgL0tpZHMgWyAzIDAgUiBdCiAgICAgL0NvdW50IDEKICAgPj4KZW5kb2JqCjMgMCBvYmoKICA8PCAvTypeIC9QYWdlCiAgICAgL1BhcmVudCAyIDAgUgogICAgIC9NZWRpYUJveCBbIDAgMCAyMDAgMzAwIF0KICAgICAvQ29udGVudHMgNCAwIFIKICAgPj4KZW5kb2JqCjQgMCBvYmoKICA8PCAvTGVuZ3RoIDIzID4+CnN0cmVhbQpCVCAvRjEgMTIgVGYgNzAgNTAgVGQgKFRlc3QgUERGKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCA1CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxOCAwMDAwMCBuIAowMDAwMDAwMDc5IDAwMDAwIG4gCjAwMDAwMDAxMzkgMDAwMDAgbiAKMDAwMDAwMDIzMiAwMDAwMCBuIAp0cmFpbGVyCiAgPDwgL1NpemUgNSAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKMzAxCiUlRU9G';
+        
+        await printPDFLabel(settings.deviceId, testPdfBase64);
+        logActivity('PDF print job processed successfully.', 'success');
+      } else {
+        // EPL / Other raw formats
+        const testEpl = `\nN\nS2\nD15\nZT\nq400\nQ300,26\nB40,40,0,1,2,3,70,B,"TEST-EPL-09876"\nA40,130,0,3,1,1,N,"Myntra Test"\nA40,160,0,2,1,1,N,"Printer: ${settings.deviceId}"\nP1\n`;
+        await printRawLabel(settings.deviceId, testEpl);
+        logActivity('EPL print job processed successfully.', 'success');
+      }
       setTestPrintStatus('success');
       setTimeout(() => setTestPrintStatus('idle'), 2000);
-    }, 1200);
+    } catch (err: any) {
+      console.error(err);
+      setTestPrintStatus('error');
+      logActivity(`Print failed: ${err.message || 'Unknown device error'}`, 'error');
+      setTimeout(() => setTestPrintStatus('idle'), 2000);
+    }
   };
 
   return (
     <>
+      {/* Printer Selection Card */}
       <div className="card">
         <div className="card-title">Printer Connection</div>
 
@@ -56,13 +118,13 @@ const PrinterSettingsTab: React.FC<Props> = ({ settings, onChange }) => {
             >
               <option value="">-- Choose Printer --</option>
               {printers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
+                <option key={p} value={p}>
+                  {p}
                 </option>
               ))}
             </select>
             <button
-              onClick={handleScanPrinters}
+              onClick={() => loadPrinters(false)}
               className="btn-primary"
               style={{ width: 'auto', padding: '10px 14px', whiteSpace: 'nowrap' }}
               disabled={isScanning}
@@ -81,10 +143,11 @@ const PrinterSettingsTab: React.FC<Props> = ({ settings, onChange }) => {
           {testPrintStatus === 'idle' && 'Test Print Sample Label'}
           {testPrintStatus === 'printing' && 'Sending Print Job...'}
           {testPrintStatus === 'success' && 'Test Print Sent!'}
-          {testPrintStatus === 'error' && 'Error: Please Select a Printer'}
+          {testPrintStatus === 'error' && 'Error: Job Failed'}
         </button>
       </div>
 
+      {/* Label Formatting Settings Card */}
       <div className="card">
         <div className="card-title">Label Formatting</div>
 
@@ -97,9 +160,9 @@ const PrinterSettingsTab: React.FC<Props> = ({ settings, onChange }) => {
               value={settings.labelFormat}
               onChange={(e) => onChange('labelFormat', e.target.value)}
             >
-              <option value="zpl">ZPL (Raw Code)</option>
+              <option value="zpl">ZPL (Raw Zebra)</option>
               <option value="pdf">PDF (Document)</option>
-              <option value="epl">EPL (Raw Code)</option>
+              <option value="epl">EPL (Raw TSC)</option>
             </select>
           </div>
 
@@ -146,6 +209,50 @@ const PrinterSettingsTab: React.FC<Props> = ({ settings, onChange }) => {
               onChange={(e) => onChange('paperHeight', parseFloat(e.target.value) || 0)}
             />
           </div>
+        </div>
+      </div>
+
+      {/* Activity Log Dashboard Card */}
+      <div className="card">
+        <div className="card-title">Activity Log</div>
+        <div
+          style={{
+            backgroundColor: '#09090b',
+            border: '1px solid var(--border-color)',
+            borderRadius: '8px',
+            padding: '10px',
+            height: '140px',
+            overflowY: 'auto',
+            fontFamily: 'monospace',
+            fontSize: '11px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+          }}
+        >
+          {logs.length > 0 ? (
+            logs.map((log, idx) => (
+              <div key={idx} style={{ display: 'flex', gap: '6px', lineHeight: '1.4' }}>
+                <span style={{ color: 'var(--text-muted)' }}>[{log.time}]</span>
+                <span
+                  style={{
+                    color:
+                      log.type === 'error'
+                        ? 'rgba(255, 100, 100, 1)'
+                        : log.type === 'success'
+                        ? '#38ef7d'
+                        : 'var(--text-main)',
+                  }}
+                >
+                  {log.msg}
+                </span>
+              </div>
+            ))
+          ) : (
+            <div style={{ color: 'var(--text-muted)', textAlign: 'center', paddingTop: '50px' }}>
+              No recent print log events.
+            </div>
+          )}
         </div>
       </div>
     </>

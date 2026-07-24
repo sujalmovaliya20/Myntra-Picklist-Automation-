@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { getSettings, saveSettings, onSettingsChanged } from '../shared/storage';
-import { ExtensionSettings, DEFAULT_SETTINGS, SubscriptionInfo } from '../shared/types';
+import { ExtensionSettings, DEFAULT_SETTINGS, SubscriptionInfo, SellerContext } from '../shared/types';
 import { supabase } from '../shared/supabase';
 import AutomationTab from './components/AutomationTab';
 import PrinterSettingsTab from './components/PrinterSettingsTab';
@@ -19,6 +19,30 @@ const App: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [subscription, setSubscription] = useState<SubscriptionInfo | null>(null);
   const [checkingSubscription, setCheckingSubscription] = useState(true);
+
+  // Seller Portal Context (from active tab)
+  const [sellerContext, setSellerContext] = useState<SellerContext | null>(null);
+  const [loadingContext, setLoadingContext] = useState(true);
+
+  const checkSellerContext = () => {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      setLoadingContext(true);
+      chrome.runtime.sendMessage({ type: 'GET_SELLER_CONTEXT' }, (response) => {
+        setSellerContext(response?.success ? response.data : { status: 'NO_TAB' });
+        setLoadingContext(false);
+      });
+    } else {
+      // Local development mock values
+      setSellerContext({
+        status: 'CONNECTED',
+        storePartnerId: 'MOCK_PARTNER_123',
+        warehouseId: 'MOCK_WH_987',
+        sellerId: 'MOCK_SELLER_456',
+      });
+      setLoadingContext(false);
+    }
+  };
+
 
   const checkSessionAndSubscription = async () => {
     setCheckingSubscription(true);
@@ -80,6 +104,7 @@ const App: React.FC = () => {
   useEffect(() => {
     // Initial verification
     checkSessionAndSubscription();
+    checkSellerContext();
 
     // Load initial settings
     getSettings().then((loaded) => {
@@ -382,6 +407,9 @@ const App: React.FC = () => {
         {activeTab === 'automation' && (
           <AutomationTab
             settings={settings.automation}
+            sellerContext={sellerContext}
+            loadingContext={loadingContext}
+            onRefresh={checkSellerContext}
             onChange={(field, value) => handleSettingChange('automation', field, value)}
           />
         )}

@@ -358,12 +358,19 @@ function setupMessageListeners() {
         sendResponse({ success: true });
         break;
 
+      case 'GET_SELLER_CONTEXT': {
+        const context = getSellerContext();
+        sendResponse({ success: true, data: context });
+        break;
+      }
+
       default:
         sendResponse({ success: false, error: 'Unknown message type in content script' });
     }
     return true; // async response
   });
 }
+
 
 function startDummyAutomation() {
   console.log('[Myntra Extension] Automation active. Ready for picklist actions...');
@@ -373,5 +380,85 @@ function stopDummyAutomation() {
   console.log('[Myntra Extension] Automation stopped.');
 }
 
+/**
+ * Extract seller metadata from the Myntra Direct Portal page.
+ * Identifies session state and reads DOM elements or attributes.
+ */
+function getSellerContext() {
+  try {
+    // 1. Session Verification check
+    // TODO: USER_CAPTURE - Inspect mdirect.myntrainfo.com in DevTools Application -> Local Storage/Cookies
+    // and replace the placeholder keys below with your actual auth session keys.
+    const localStorageSessionKeys = ['session_token', 'user_token', 'authToken', 'token'];
+    const cookieSessionKeys = ['seller_session', 'JSESSIONID'];
+
+    let hasSession = false;
+
+    // Check local storage for session keys
+    for (const key of localStorageSessionKeys) {
+      if (localStorage.getItem(key)) {
+        hasSession = true;
+        break;
+      }
+    }
+
+    // Check cookies for session keys
+    if (!hasSession) {
+      const cookies = document.cookie.split(';');
+      for (const cookie of cookies) {
+        const name = cookie.split('=')[0].trim();
+        if (cookieSessionKeys.includes(name)) {
+          hasSession = true;
+          break;
+        }
+      }
+    }
+
+    if (!hasSession) {
+      return { status: 'NOT_LOGGED_IN' };
+    }
+
+    // 2. DOM Metadata Extraction
+    // TODO: USER_CAPTURE - Inspect elements in mdirect.myntrainfo.com and update the CSS selectors.
+    // Replace the placeholders below with the actual selectors or attribute keys.
+    const SELECTORS = {
+      storePartnerId: '.store-partner-id-selector, [data-partner-id]',
+      warehouseId: '#warehouse-id-el, .wh-info-id, [data-warehouse-id]',
+      sellerId: '.seller-details-id, [data-seller-id]',
+    };
+
+    const extractText = (selector: string): string => {
+      const el = document.querySelector(selector);
+      if (!el) return '';
+      
+      if (el instanceof HTMLInputElement) {
+        return el.value.trim();
+      }
+      
+      if (el instanceof HTMLElement) {
+        const attrVal = el.dataset.partnerId || el.dataset.warehouseId || el.dataset.sellerId;
+        if (attrVal) return attrVal.trim();
+      }
+
+      return el.textContent?.trim() || '';
+    };
+
+    const storePartnerId = extractText(SELECTORS.storePartnerId);
+    const warehouseId = extractText(SELECTORS.warehouseId);
+    const sellerId = extractText(SELECTORS.sellerId);
+
+    return {
+      status: 'CONNECTED',
+      storePartnerId: storePartnerId || 'TODO_PARTNER_ID',
+      warehouseId: warehouseId || 'TODO_WAREHOUSE_ID',
+      sellerId: sellerId || 'TODO_SELLER_ID',
+    };
+  } catch (err: any) {
+    console.error('[Myntra Extension Context] Error extracting seller data:', err);
+    return { status: 'ERROR', error: err.message };
+  }
+}
+
 // Run Initializer
 init();
+

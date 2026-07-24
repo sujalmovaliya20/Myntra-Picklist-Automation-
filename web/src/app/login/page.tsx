@@ -3,57 +3,40 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { supabase } from '../../lib/supabase';
+import { createClient } from '@/utils/supabase/client';
 
 export default function Login() {
   const router = useRouter();
-  const [isSignUp, setIsSignUp] = useState(false);
+  const supabase = createClient();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    // Check if user is already signed in and redirect to dashboard
+    // Redirect immediately to dashboard if already authenticated
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (session) {
         router.push('/dashboard');
       }
     });
-  }, [router]);
+  }, [router, supabase]);
 
-  const handleAuth = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setErrorMsg(null);
-    setSuccessMsg(null);
 
     try {
-      if (isSignUp) {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
-          },
-        });
-        if (error) throw error;
-        if (data.user && data.session) {
-          router.push('/dashboard');
-        } else {
-          setSuccessMsg('Account created! Please check your email inbox to confirm registration.');
-        }
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-        if (error) throw error;
-        router.push('/dashboard');
-      }
+      const { error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (error) throw error;
+      router.push('/dashboard');
+      router.refresh();
     } catch (err: any) {
-      setErrorMsg(err.message || 'An error occurred during authentication.');
+      setErrorMsg(err.message || 'Authentication failed. Please check credentials.');
     } finally {
       setLoading(false);
     }
@@ -61,9 +44,9 @@ export default function Login() {
 
   return (
     <>
-      <nav className="navbar">
-        <Link href="/" className="logo">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <nav className="navbar flex justify-between items-center px-8 py-5 border-b border-zinc-800 bg-zinc-950/80 backdrop-blur-md">
+        <Link href="/" className="logo flex items-center gap-3 font-extrabold text-xl text-zinc-50">
+          <svg className="w-7 h-7" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
             <rect width="24" height="24" rx="6" fill="url(#logo-grad-login)" />
             <path
               d="M6 17V7L12 12L18 7V17"
@@ -81,31 +64,33 @@ export default function Login() {
           </svg>
           Myntra Automation
         </Link>
-        <div className="nav-links">
-          <Link href="/" className="nav-link">
+        <div className="flex items-center gap-6">
+          <Link href="/" className="text-zinc-400 font-semibold text-sm hover:text-zinc-100 transition-colors">
             Home
           </Link>
         </div>
       </nav>
 
-      <div className="auth-container">
-        <div className="auth-card">
-          <div className="auth-header">
-            <h2>{isSignUp ? 'Create Hub Account' : 'Welcome Back'}</h2>
-            <p>
-              {isSignUp
-                ? 'Sign up to manage subscription and validation details'
-                : 'Sign in to access your billing and automation parameters'}
+      <div className="flex justify-center items-center py-20 px-4 flex-grow bg-zinc-950">
+        <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-8 w-full max-w-md shadow-2xl shadow-brand-pink/5 flex flex-col gap-6">
+          <div className="text-center flex flex-col gap-2">
+            <h2 className="text-2xl font-extrabold bg-gradient-to-r from-brand-pink to-brand-orange bg-clip-text text-transparent">
+              Welcome Back
+            </h2>
+            <p className="text-xs text-zinc-400">
+              Sign in to manage your billing and picklist validation settings
             </p>
           </div>
 
-          <form onSubmit={handleAuth}>
-            <div className="form-group">
-              <label htmlFor="login-email">Email Address</label>
+          <form onSubmit={handleLogin} className="flex flex-col gap-4">
+            <div className="form-group flex flex-col gap-2">
+              <label htmlFor="login-email" className="text-xs font-semibold text-zinc-400">
+                Email Address
+              </label>
               <input
                 id="login-email"
                 type="email"
-                className="form-input"
+                className="form-input bg-zinc-950 border border-zinc-850 text-zinc-50 px-4 py-3 rounded-lg text-sm outline-none focus:border-brand-pink/80 transition-all"
                 required
                 placeholder="email@example.com"
                 value={email}
@@ -113,12 +98,14 @@ export default function Login() {
               />
             </div>
 
-            <div className="form-group">
-              <label htmlFor="login-password">Password</label>
+            <div className="form-group flex flex-col gap-2">
+              <label htmlFor="login-password" className="text-xs font-semibold text-zinc-400">
+                Password
+              </label>
               <input
                 id="login-password"
                 type="password"
-                className="form-input"
+                className="form-input bg-zinc-950 border border-zinc-850 text-zinc-50 px-4 py-3 rounded-lg text-sm outline-none focus:border-brand-pink/80 transition-all"
                 required
                 placeholder="••••••••"
                 value={password}
@@ -126,38 +113,31 @@ export default function Login() {
               />
             </div>
 
-            {errorMsg && <div className="alert alert-danger">{errorMsg}</div>}
-            {successMsg && <div className="alert alert-success">{successMsg}</div>}
+            {errorMsg && (
+              <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-500 text-xs rounded-lg">
+                {errorMsg}
+              </div>
+            )}
 
-            <button type="submit" className="btn-submit" disabled={loading}>
-              {loading ? 'Authenticating...' : isSignUp ? 'Create Account' : 'Sign In'}
+            <button
+              type="submit"
+              className="btn-submit py-3 bg-gradient-to-r from-brand-pink to-brand-orange text-white font-bold rounded-lg hover:shadow-lg hover:shadow-brand-pink/15 active:scale-[0.99] transition-all text-sm mt-2"
+              disabled={loading}
+            >
+              {loading ? 'Authenticating...' : 'Sign In'}
             </button>
           </form>
 
-          <div style={{ textAlign: 'center', fontSize: '13px', color: 'var(--text-muted)' }}>
-            {isSignUp ? 'Already have an account?' : "Don't have an account yet?"}{' '}
-            <button
-              onClick={() => {
-                setIsSignUp(!isSignUp);
-                setErrorMsg(null);
-                setSuccessMsg(null);
-              }}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: 'var(--primary)',
-                fontWeight: 'bold',
-                cursor: 'pointer',
-                outline: 'none',
-              }}
-            >
-              {isSignUp ? 'Sign In' : 'Sign Up'}
-            </button>
+          <div className="text-center text-xs text-zinc-400">
+            Don't have an account yet?{' '}
+            <Link href="/signup" className="text-brand-pink font-bold hover:underline">
+              Sign Up
+            </Link>
           </div>
         </div>
       </div>
 
-      <footer className="footer">
+      <footer className="footer bg-zinc-950 text-center py-8 border-t border-zinc-900 text-zinc-500 text-sm">
         &copy; {new Date().getFullYear()} Myntra Picklist Automation Hub. All rights reserved.
       </footer>
     </>

@@ -10,6 +10,28 @@ async function log(...args: any[]) {
   }
 }
 
+// Keep track of the most recently active or loaded Myntra tab
+let lastActiveMyntraTabId: number | null = null;
+
+// Listen for tab focus/activation changes to track active Myntra tabs
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  chrome.tabs.get(activeInfo.tabId, (tab) => {
+    if (chrome.runtime.lastError) return;
+    if (tab && tab.url && tab.url.includes('mdirect.myntrainfo.com')) {
+      lastActiveMyntraTabId = activeInfo.tabId;
+      log('Tracked active Myntra tab:', lastActiveMyntraTabId);
+    }
+  });
+});
+
+// Listen for tab URL updates to track loaded Myntra tabs
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' && tab.url && tab.url.includes('mdirect.myntrainfo.com')) {
+    lastActiveMyntraTabId = tabId;
+    log('Tracked updated Myntra tab:', lastActiveMyntraTabId);
+  }
+});
+
 // 1. Initialize settings on install
 chrome.runtime.onInstalled.addListener(async (details) => {
   console.log('[Myntra Extension] Installed/Updated. Reason:', details.reason);
@@ -130,7 +152,65 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
       return subscriptionInfo;
     }
 
+    case 'GET_SELLER_CONTEXT': {
+      return new Promise((resolve) => {
+        const queryAndRequest = () => {
+          chrome.tabs.query({ url: '*://mdirect.myntrainfo.com/*' }, (tabs) => {
+            if (chrome.runtime.lastError) {
+              resolve({ status: 'ERROR', error: chrome.runtime.lastError.message });
+              return;
+            }
+
+            if (tabs.length === 0) {
+              lastActiveMyntraTabId = null;
+              resolve({ status: 'NO_TAB' });
+              return;
+            }
+
+            // Target the last active tab, the active tab in current window, or fallback to first tab
+            let targetTab = tabs.find((t) => t.id === lastActiveMyntraTabId);
+            if (!targetTab) {
+              targetTab = tabs.find((t) => t.active) || tabs[0];
+            }
+
+            if (targetTab && targetTab.id) {
+              lastActiveMyntraTabId = targetTab.id;
+              chrome.tabs.sendMessage(targetTab.id, { type: 'GET_SELLER_CONTEXT' }, (response) => {
+                if (chrome.runtime.lastError) {
+                  resolve({ status: 'NOT_LOGGED_IN', error: 'Content script not responding' });
+                } else {
+                  resolve(response?.data || { status: 'ERROR', error: 'Invalid response from content script' });
+                }
+              });
+            } else {
+              resolve({ status: 'NO_TAB' });
+            }
+          });
+        };
+
+        if (lastActiveMyntraTabId !== null) {
+          chrome.tabs.get(lastActiveMyntraTabId, (tab) => {
+            if (chrome.runtime.lastError || !tab || !tab.url || !tab.url.includes('mdirect.myntrainfo.com')) {
+              lastActiveMyntraTabId = null;
+              queryAndRequest();
+            } else {
+              chrome.tabs.sendMessage(lastActiveMyntraTabId!, { type: 'GET_SELLER_CONTEXT' }, (response) => {
+                if (chrome.runtime.lastError) {
+                  queryAndRequest();
+                } else {
+                  resolve(response?.data || { status: 'ERROR', error: 'Invalid response from content script' });
+                }
+              });
+            }
+          });
+        } else {
+          queryAndRequest();
+        }
+      });
+    }
+
     default:
+
       throw new Error(`Unsupported message type: ${type}`);
   }
 }
