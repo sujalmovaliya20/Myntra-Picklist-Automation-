@@ -10,41 +10,96 @@ const isExtensionEnv =
 
 /**
  * Custom storage provider for Supabase using chrome.storage.local (with localStorage fallback).
- * This allows all extension components (popup, background service worker, content scripts)
- * to share the same authentication session and token state.
+ * Implements strict null/undefined guards to prevent unhandled TypeError exceptions when reading
+ * Supabase auth tokens ('sb-<project-ref>-auth-token') on fresh installs or unauthenticated states.
  */
 const chromeStorageProvider: SupportedStorage = {
   getItem: (key: string): Promise<string | null> => {
     return new Promise((resolve) => {
+      if (!key) {
+        resolve(null);
+        return;
+      }
+
       if (isExtensionEnv) {
-        chrome.storage.local.get(key, (res) => {
-          resolve(res[key] || null);
-        });
+        try {
+          chrome.storage.local.get(key, (res) => {
+            // Guard against runtime error or undefined/null result object
+            if (chrome.runtime?.lastError || !res) {
+              resolve(null);
+              return;
+            }
+            resolve(res[key] ?? null);
+          });
+        } catch (err) {
+          console.warn('[Supabase Storage] getItem exception:', err);
+          resolve(null);
+        }
       } else {
-        resolve(localStorage.getItem(key));
+        try {
+          resolve(localStorage.getItem(key));
+        } catch {
+          resolve(null);
+        }
       }
     });
   },
+
   setItem: (key: string, value: string): Promise<void> => {
     return new Promise((resolve) => {
+      if (!key) {
+        resolve();
+        return;
+      }
+
       if (isExtensionEnv) {
-        chrome.storage.local.set({ [key]: value }, () => {
+        try {
+          chrome.storage.local.set({ [key]: value }, () => {
+            if (chrome.runtime?.lastError) {
+              console.warn('[Supabase Storage] setItem runtime error:', chrome.runtime.lastError.message);
+            }
+            resolve();
+          });
+        } catch (err) {
+          console.warn('[Supabase Storage] setItem exception:', err);
           resolve();
-        });
+        }
       } else {
-        localStorage.setItem(key, value);
+        try {
+          localStorage.setItem(key, value);
+        } catch {
+          // Ignore write failure in restricted environments
+        }
         resolve();
       }
     });
   },
+
   removeItem: (key: string): Promise<void> => {
     return new Promise((resolve) => {
+      if (!key) {
+        resolve();
+        return;
+      }
+
       if (isExtensionEnv) {
-        chrome.storage.local.remove(key, () => {
+        try {
+          chrome.storage.local.remove(key, () => {
+            if (chrome.runtime?.lastError) {
+              console.warn('[Supabase Storage] removeItem runtime error:', chrome.runtime.lastError.message);
+            }
+            resolve();
+          });
+        } catch (err) {
+          console.warn('[Supabase Storage] removeItem exception:', err);
           resolve();
-        });
+        }
       } else {
-        localStorage.removeItem(key);
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          // Ignore remove failure in restricted environments
+        }
         resolve();
       }
     });

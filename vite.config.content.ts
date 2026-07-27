@@ -1,7 +1,12 @@
 import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 import { resolve } from 'path';
 
 export default defineConfig({
+  plugins: [react()],
+  define: {
+    'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'production'),
+  },
   resolve: {
     alias: {
       '@': resolve(__dirname, './src'),
@@ -11,7 +16,7 @@ export default defineConfig({
     emptyOutDir: false,
     outDir: 'dist',
     lib: {
-      entry: resolve(__dirname, 'src/content/index.ts'),
+      entry: resolve(__dirname, 'src/content/index.tsx'),
       name: 'ContentScript',
       formats: ['iife'],
       fileName: () => 'content.js',
@@ -23,3 +28,4 @@ export default defineConfig({
     },
   },
 });
+

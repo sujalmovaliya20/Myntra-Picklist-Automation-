@@ -42,7 +42,7 @@ const AutomationTab: React.FC<Props> = ({
       {/* 1. Connection Status Card */}
       <div className="card" style={{ padding: '16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)', textTransform: 'uppercase', tracking: '0.05em' }}>
+          <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-main)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
             Myntra Tab Connection
           </span>
           <button
@@ -53,7 +53,7 @@ const AutomationTab: React.FC<Props> = ({
               border: 'none',
               color: 'var(--primary)',
               fontSize: '11px',
-              fontWeight: 750,
+              fontWeight: 700,
               cursor: 'pointer',
               textDecoration: 'underline',
               display: 'flex',

@@ -32,6 +32,19 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
+// Register Supabase auth state change listener with complete null/unauthenticated guards
+try {
+  supabase.auth.onAuthStateChange((event, session) => {
+    if (!session) {
+      log('Auth state:', event, '| User is not logged in (session is null)');
+      return;
+    }
+    log('Auth state:', event, '| User session active:', session.user?.email);
+  });
+} catch (err) {
+  console.warn('[Myntra Extension Background] Error registering onAuthStateChange:', err);
+}
+
 // 1. Initialize settings on install
 chrome.runtime.onInstalled.addListener(async (details) => {
   console.log('[Myntra Extension] Installed/Updated. Reason:', details.reason);
@@ -83,7 +96,7 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
           if (chrome.runtime.lastError) {
             reject(new Error(chrome.runtime.lastError.message));
           } else {
-            resolve(cookies.map(c => ({ name: c.name, value: c.value })));
+            resolve(cookies ? cookies.map(c => ({ name: c.name, value: c.value })) : []);
           }
         });
       });
@@ -115,49 +128,67 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
       return await forwardToContentScript({ type: 'STOP_AUTOMATION', payload });
 
     case 'GET_SESSION': {
-      const { data: { session } } = await supabase.auth.getSession();
-      return session;
+      try {
+        const res = await supabase.auth.getSession();
+        return res?.data?.session ?? null;
+      } catch (err) {
+        console.warn('[Myntra Extension Background] Error in GET_SESSION:', err);
+        return null;
+      }
     }
 
     case 'LOGOUT': {
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
-      return { success: true };
+      try {
+        const res = await supabase.auth.signOut();
+        if (res?.error) {
+          console.warn('[Myntra Extension Background] Logout warning:', res.error.message);
+        }
+        return { success: true };
+      } catch (err: any) {
+        console.warn('[Myntra Extension Background] Error in LOGOUT:', err);
+        return { success: true };
+      }
     }
 
     case 'CHECK_SUBSCRIPTION': {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        return { valid: false, status: 'expired', error: 'No active session' };
-      }
-
-      const { data, error } = await supabase.functions.invoke('verify-subscription');
-      if (error) {
-        throw new Error(error.message || 'Edge function error');
-      }
-
-      const subscriptionInfo = data?.data;
-      if (subscriptionInfo && !subscriptionInfo.valid) {
-        const currentSettings = await getSettings();
-        if (currentSettings.automation.isEnabled) {
-          currentSettings.automation.isEnabled = false;
-          await saveSettings(currentSettings);
-          // Broadcast status change to force-disable running content scripts
-          await broadcastToContentScripts({
-            type: 'AUTOMATION_STATUS_CHANGE',
-            payload: currentSettings
-          });
+      try {
+        const sessionRes = await supabase.auth.getSession();
+        const session = sessionRes?.data?.session;
+        if (!session) {
+          return { valid: false, status: 'expired', error: 'No active session' };
         }
+
+        const { data, error } = await supabase.functions.invoke('verify-subscription');
+        if (error) {
+          throw new Error(error.message || 'Edge function error');
+        }
+
+        const subscriptionInfo = data?.data;
+        if (subscriptionInfo && !subscriptionInfo.valid) {
+          const currentSettings = await getSettings();
+          if (currentSettings.automation.isEnabled) {
+            currentSettings.automation.isEnabled = false;
+            await saveSettings(currentSettings);
+            // Broadcast status change to force-disable running content scripts
+            await broadcastToContentScripts({
+              type: 'AUTOMATION_STATUS_CHANGE',
+              payload: currentSettings
+            });
+          }
+        }
+        return subscriptionInfo || { valid: false, status: 'expired', error: 'Invalid subscription response' };
+      } catch (err: any) {
+        console.warn('[Myntra Extension Background] Error in CHECK_SUBSCRIPTION:', err);
+        return { valid: false, status: 'expired', error: err.message || 'Subscription verification failed' };
       }
-      return subscriptionInfo;
     }
 
     case 'GET_SELLER_CONTEXT': {
       return new Promise((resolve) => {
         const queryAndRequest = () => {
           chrome.tabs.query({ url: '*://mdirect.myntrainfo.com/*' }, (tabs) => {
-            if (chrome.runtime.lastError) {
-              resolve({ status: 'ERROR', error: chrome.runtime.lastError.message });
+            if (chrome.runtime.lastError || !tabs) {
+              resolve({ status: 'ERROR', error: chrome.runtime.lastError?.message || 'No tabs response' });
               return;
             }
 
@@ -210,16 +241,18 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
     }
 
     default:
-
       throw new Error(`Unsupported message type: ${type}`);
   }
 }
-
 
 // Forward a message to the active Myntra tab content script
 async function forwardToContentScript(message: ExtensionMessage): Promise<any> {
   return new Promise((resolve, reject) => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (!tabs) {
+        reject(new Error('No active tab response'));
+        return;
+      }
       const activeTab = tabs[0];
       if (!activeTab || !activeTab.id) {
         reject(new Error('No active tab found.'));
@@ -246,16 +279,18 @@ async function forwardToContentScript(message: ExtensionMessage): Promise<any> {
 async function broadcastToContentScripts(message: ExtensionMessage): Promise<void> {
   return new Promise((resolve) => {
     chrome.tabs.query({ url: '*://mdirect.myntrainfo.com/*' }, (tabs) => {
-      tabs.forEach((tab) => {
-        if (tab.id) {
-          chrome.tabs.sendMessage(tab.id, message, () => {
-            // Ignore potential errors from tabs that are not loaded yet or lack listener
-            if (chrome.runtime.lastError) {
-              // Silently catch
-            }
-          });
-        }
-      });
+      if (tabs) {
+        tabs.forEach((tab) => {
+          if (tab.id) {
+            chrome.tabs.sendMessage(tab.id, message, () => {
+              // Ignore potential errors from tabs that are not loaded yet or lack listener
+              if (chrome.runtime.lastError) {
+                // Silently catch
+              }
+            });
+          }
+        });
+      }
       resolve();
     });
   });

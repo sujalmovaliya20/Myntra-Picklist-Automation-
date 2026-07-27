@@ -45,24 +45,25 @@ export default function Login() {
   return (
     <>
       <nav className="navbar flex justify-between items-center px-8 py-5 border-b border-zinc-800 bg-zinc-950/80 backdrop-blur-md">
-        <Link href="/" className="logo flex items-center gap-3 font-extrabold text-xl text-zinc-50">
-          <svg className="w-7 h-7" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect width="24" height="24" rx="6" fill="url(#logo-grad-login)" />
+        <Link href="/" className="logo flex items-center gap-3 font-extrabold text-xl tracking-tight text-zinc-50">
+          <svg className="w-7 h-7" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="5" y="8" width="2.5" height="16" rx="1" fill="#a1a1aa" />
+            <rect x="10" y="8" width="1.2" height="16" rx="0.6" fill="#a1a1aa" />
             <path
-              d="M6 17V7L12 12L18 7V17"
-              stroke="white"
-              strokeWidth="2.5"
+              d="M15 12L19 20L24 8L27 24"
+              stroke="url(#logo-grad-login)"
+              strokeWidth="3.2"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
             <defs>
-              <linearGradient id="logo-grad-login" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+              <linearGradient id="logo-grad-login" x1="15" y1="8" x2="27" y2="24" gradientUnits="userSpaceOnUse">
                 <stop stopColor="#ec008c" />
                 <stop offset="1" stopColor="#fc6767" />
               </linearGradient>
             </defs>
           </svg>
-          Myntra Automation
+          <span>Myntra <span className="bg-gradient-to-r from-brand-pink to-brand-orange bg-clip-text text-transparent font-medium">Automation</span></span>
         </Link>
         <div className="flex items-center gap-6">
           <Link href="/" className="text-zinc-400 font-semibold text-sm hover:text-zinc-100 transition-colors">

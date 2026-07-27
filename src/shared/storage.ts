@@ -7,20 +7,30 @@ const isExtensionEnv =
 
 /**
  * Retrieves all stored settings, merging with default values if they are missing.
+ * Implements guards to handle uninitialized storage or undefined result callbacks gracefully.
  */
 export const getSettings = (): Promise<ExtensionSettings> => {
   return new Promise((resolve) => {
     if (isExtensionEnv) {
-      chrome.storage.local.get('settings', (result) => {
-        const stored = result.settings || {};
-        resolve({
-          automation: { ...DEFAULT_SETTINGS.automation, ...stored.automation },
-          printer: { ...DEFAULT_SETTINGS.printer, ...stored.printer },
-          coverIdBarcode: { ...DEFAULT_SETTINGS.coverIdBarcode, ...stored.coverIdBarcode },
-          advanced: { ...DEFAULT_SETTINGS.advanced, ...stored.advanced },
-          fabPosition: { ...DEFAULT_SETTINGS.fabPosition, ...stored.fabPosition },
+      try {
+        chrome.storage.local.get('settings', (result) => {
+          if (chrome.runtime?.lastError || !result) {
+            resolve(DEFAULT_SETTINGS);
+            return;
+          }
+          const stored = result.settings || {};
+          resolve({
+            automation: { ...DEFAULT_SETTINGS.automation, ...stored.automation },
+            printer: { ...DEFAULT_SETTINGS.printer, ...stored.printer },
+            coverIdBarcode: { ...DEFAULT_SETTINGS.coverIdBarcode, ...stored.coverIdBarcode },
+            advanced: { ...DEFAULT_SETTINGS.advanced, ...stored.advanced },
+            fabPosition: { ...DEFAULT_SETTINGS.fabPosition, ...stored.fabPosition },
+          });
         });
-      });
+      } catch (err) {
+        console.warn('[Storage] Error in getSettings:', err);
+        resolve(DEFAULT_SETTINGS);
+      }
     } else {
       const local = localStorage.getItem('myntra_ext_settings');
       if (local) {
@@ -49,12 +59,16 @@ export const getSettings = (): Promise<ExtensionSettings> => {
 export const saveSettings = (settings: ExtensionSettings): Promise<void> => {
   return new Promise((resolve) => {
     if (isExtensionEnv) {
-      chrome.storage.local.set({ settings }, () => {
+      try {
+        chrome.storage.local.set({ settings }, () => {
+          resolve();
+        });
+      } catch (err) {
+        console.warn('[Storage] Error in saveSettings:', err);
         resolve();
-      });
+      }
     } else {
       localStorage.setItem('myntra_ext_settings', JSON.stringify(settings));
-      // Trigger a storage event locally to notify listeners in the same window
       window.dispatchEvent(
         new StorageEvent('storage', {
           key: 'myntra_ext_settings',
@@ -89,7 +103,7 @@ export const updateSettings = async (updates: Partial<ExtensionSettings>): Promi
 export const onSettingsChanged = (callback: (settings: ExtensionSettings) => void): (() => void) => {
   if (isExtensionEnv) {
     const listener = (changes: { [key: string]: chrome.storage.StorageChange }, areaName: string) => {
-      if (areaName === 'local' && changes.settings) {
+      if (areaName === 'local' && changes?.settings?.newValue) {
         callback(changes.settings.newValue as ExtensionSettings);
       }
     };

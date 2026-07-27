@@ -1,4 +1,5 @@
-import qz from 'qz-tray';
+// @ts-ignore
+import * as qz from 'qz-tray';
 
 // Set to true in production when you have a purchased QZ Tray license
 // Keep false for development to run QZ Tray in anonymous mode (prompts a one-time dialog but prints successfully)
@@ -21,18 +22,13 @@ b3Z7n9Z6b3Z7n9Z6b3Z7n9Z6b3Z7n9Z6b3Z7n9Z6b3Z7n9Z6b3Z7n9Z6b3Z7n9Z6
 
 // Setup signing callbacks in browser context
 if (typeof window !== 'undefined') {
-  qz.security.setCertificatePromise((resolve) => {
-    if (ENABLE_SECURE_SIGNING) {
-      resolve(QZ_CERTIFICATE);
-    } else {
-      // Resolve to null to suppress QZ Tray's internal "Failed to get certificate: undefined" warning logs
-      resolve(null);
-    }
+  qz.security.setCertificatePromise(() => {
+    return Promise.resolve(ENABLE_SECURE_SIGNING ? QZ_CERTIFICATE : null);
   });
 
   if (ENABLE_SECURE_SIGNING) {
-    qz.security.setSignaturePromise((toSign) => {
-      return new Promise((resolve, reject) => {
+    qz.security.setSignaturePromise((toSign: string) => {
+      return new Promise<string>((resolve, reject) => {
         // In extensions, we fetch signatures from our local/production Next.js backend hub
         fetch('http://localhost:3000/api/qz/sign', {
           method: 'POST',

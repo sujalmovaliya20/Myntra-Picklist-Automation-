@@ -282,23 +282,26 @@ const App: React.FC = () => {
     <div className="app-container">
       <header className="app-header">
         <div className="logo-section">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect width="24" height="24" rx="6" fill="url(#logo-grad)" />
+          <svg className="logo-mark" width="26" height="26" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="5" y="8" width="2.5" height="16" rx="1" fill="#8d8d9f" />
+            <rect x="10" y="8" width="1.2" height="16" rx="0.6" fill="#8d8d9f" />
             <path
-              d="M6 17V7L12 12L18 7V17"
-              stroke="white"
-              strokeWidth="2.5"
+              d="M15 12L19 20L24 8L27 24"
+              stroke="url(#logo-grad-svg)"
+              strokeWidth="3.2"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
             <defs>
-              <linearGradient id="logo-grad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+              <linearGradient id="logo-grad-svg" x1="15" y1="8" x2="27" y2="24" gradientUnits="userSpaceOnUse">
                 <stop stopColor="#ec008c" />
                 <stop offset="1" stopColor="#fc6767" />
               </linearGradient>
             </defs>
           </svg>
-          <h1>Myntra Automation</h1>
+          <span style={{ fontSize: '14px', fontWeight: 800, letterSpacing: '-0.02em', color: '#ffffff', display: 'flex', gap: '4px' }}>
+            Myntra <span style={{ background: 'linear-gradient(90deg, #ec008c 0%, #fc6767 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', fontWeight: 500 }}>Automation</span>
+          </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <div className="status-indicator">
