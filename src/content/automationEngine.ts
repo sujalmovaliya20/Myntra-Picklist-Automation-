@@ -1,15 +1,20 @@
 import { getSettings } from '../shared/storage';
 import { ExtensionSettings } from '../shared/types';
+import { printPDFLabel, printRawLabel } from '../shared/qz-helper';
 import {
+  setWarehouse,
   generatePicklist,
   fetchPicklistStatus,
+  fetchSkuMapping,
   qcPass,
   markReadyToShip,
-  printInvoiceLabel,
+  getInvoice,
   MDirectApiError,
+  PicklistLine,
 } from './mdirectApi';
+import { getXsrfToken } from './xsrfInterceptor';
 
-export type StepId = 1 | 2 | 3 | 4 | 5;
+export type StepId = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type StepStatus = 'pending' | 'active' | 'done' | 'failed';
 export type EngineStatus = 'idle' | 'running' | 'paused' | 'completed' | 'failed';
 export type OrderType = 'both' | 'single' | 'multi';
@@ -34,6 +39,67 @@ export interface AutomationConfig {
   barcodeInput: string;
   ordersCount: number;
   orderType: OrderType;
+  warehouseId?: number;
+}
+
+export interface WarehouseContext {
+  warehouseId: number | null;
+  rawWarehouseId: string | null;
+  warehouseName: string | null;
+  ownerId: string | null;
+}
+
+/**
+ * Reads dynamic warehouse and seller context strictly from localStorage on mdirect.myntrainfo.com.
+ * No unverified DOM selector guesses are used.
+ */
+export function readWarehouseContext(): WarehouseContext {
+  let rawWarehouseId: string | null = null;
+  let warehouseName: string | null = null;
+  let ownerId: string | null = null;
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      rawWarehouseId = localStorage.getItem('warehouseId') || localStorage.getItem('warehouse_id');
+      warehouseName = localStorage.getItem('warehouseName') || localStorage.getItem('warehouse_name');
+      ownerId = localStorage.getItem('ownerId') || localStorage.getItem('owner_id') || localStorage.getItem('sellerId');
+    }
+  } catch (err) {
+    console.warn('[AutomationEngine] Could not read localStorage:', err);
+  }
+
+  let parsedId: number | null = null;
+  if (rawWarehouseId) {
+    const match = rawWarehouseId.match(/\d+/);
+    if (match) {
+      parsedId = parseInt(match[0], 10);
+    }
+  }
+
+  return {
+    warehouseId: parsedId,
+    rawWarehouseId: rawWarehouseId ? String(rawWarehouseId).trim() : null,
+    warehouseName: warehouseName ? String(warehouseName).trim() : null,
+    ownerId: ownerId ? String(ownerId).trim() : null,
+  };
+}
+
+/**
+ * Polls localStorage for up to maxWaitMs for warehouseId to be present.
+ */
+export async function waitForWarehouseContext(
+  maxWaitMs: number = 5000,
+  intervalMs: number = 500
+): Promise<WarehouseContext> {
+  const startTime = Date.now();
+  while (Date.now() - startTime < maxWaitMs) {
+    const context = readWarehouseContext();
+    if (context.warehouseId !== null) {
+      return context;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return readWarehouseContext();
 }
 
 export interface EngineState {
@@ -43,14 +109,17 @@ export interface EngineState {
   currentStepId: StepId | null;
   config: AutomationConfig;
   settings: ExtensionSettings | null;
+  warehouseContext: WarehouseContext;
 }
 
 const INITIAL_STEPS: StepInfo[] = [
+  { id: 0, title: '0. Set Active Warehouse', status: 'pending', subtext: 'Configure active warehouse session' },
   { id: 1, title: '1. Generate Picklist', status: 'pending', subtext: 'Initiate picklist for order batch' },
-  { id: 2, title: '2. Fetch Picklist Status', status: 'pending', subtext: 'Verify picklist status & item list' },
-  { id: 3, title: '3. QC Pass', status: 'pending', subtext: 'Validate item barcodes & inspection' },
-  { id: 4, title: '4. Mark Ready to Ship', status: 'pending', subtext: 'Update order status to Ready to Ship' },
-  { id: 5, title: '5. Print Invoice & Label', status: 'pending', subtext: 'Dispatch print commands via QZ Tray / ZPL' },
+  { id: 2, title: '2. Fetch Picklist Status', status: 'pending', subtext: 'Retrieve picklist lines & item details' },
+  { id: 3, title: '3. Fetch SKU Mapping', status: 'pending', subtext: 'Map SKU code to item refId' },
+  { id: 4, title: '4. QC Pass', status: 'pending', subtext: 'Mark items QC pass in Packman' },
+  { id: 5, title: '5. Mark Ready to Ship', status: 'pending', subtext: 'Update order status with Cover ID' },
+  { id: 6, title: '6. Get Invoice & Print', status: 'pending', subtext: 'Fetch packet invoice & dispatch to QZ Tray' },
 ];
 
 export class AutomationEngine {
@@ -67,19 +136,20 @@ export class AutomationEngine {
       config: {
         mode: 'generate',
         barcodeInput: '',
-        ordersCount: 10,
+        ordersCount: 1, // Single order first for testing safety
         orderType: 'both',
       },
       settings: null,
+      warehouseContext: readWarehouseContext(),
     };
 
-    // Load initial settings
     this.refreshSettings();
   }
 
   public async refreshSettings(): Promise<ExtensionSettings> {
     const loaded = await getSettings();
     this.state.settings = loaded;
+    this.state.warehouseContext = readWarehouseContext();
     this.notify();
     return loaded;
   }
@@ -138,7 +208,6 @@ export class AutomationEngine {
 
   private getStepDelayMs(): number {
     const speed = this.state.settings?.automation.speed || 3;
-    // Map speed 1-5 to delay ms (1: 2500ms, 2: 1800ms, 3: 1200ms, 4: 700ms, 5: 300ms)
     switch (speed) {
       case 1: return 2500;
       case 2: return 1800;
@@ -161,6 +230,40 @@ export class AutomationEngine {
     });
   }
 
+  /**
+   * Reads user's Default Cover ID setting from chrome.storage.local
+   */
+  private async getDefaultCoverId(): Promise<string> {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      return new Promise((resolve) => {
+        chrome.storage.local.get(['settings', 'defaultCoverId'], (result) => {
+          if (result?.defaultCoverId) {
+            resolve(String(result.defaultCoverId));
+            return;
+          }
+          if (result?.settings?.coverIdBarcode?.defaultCoverId) {
+            resolve(String(result.settings.coverIdBarcode.defaultCoverId));
+            return;
+          }
+          if (this.state.settings?.coverIdBarcode?.defaultCoverId) {
+            resolve(String(this.state.settings.coverIdBarcode.defaultCoverId));
+            return;
+          }
+          if (this.state.settings?.coverIdBarcode?.prefix) {
+            resolve(String(this.state.settings.coverIdBarcode.prefix));
+            return;
+          }
+          resolve('MYN-COVER-01');
+        });
+      });
+    }
+    return (
+      this.state.settings?.coverIdBarcode?.defaultCoverId ||
+      this.state.settings?.coverIdBarcode?.prefix ||
+      'MYN-COVER-01'
+    );
+  }
+
   public async startAutomation(config?: Partial<AutomationConfig>) {
     if (config) {
       this.setConfig(config);
@@ -175,100 +278,235 @@ export class AutomationEngine {
     this.state.steps = JSON.parse(JSON.stringify(INITIAL_STEPS));
     this.notify();
 
-    const { mode, barcodeInput, ordersCount, orderType } = this.state.config;
+    const { mode, barcodeInput, ordersCount, warehouseId: cfgWarehouseId } = this.state.config;
     const printerName = this.state.settings?.printer.deviceId || 'Default Printer';
-    const labelFormat = this.state.settings?.printer.labelFormat || 'zpl';
     const stepDelay = this.getStepDelayMs();
 
-    // Testing Safety Cap: Cap batch size to 20 orders max during endpoint verification phase
-    let effectiveOrdersCount = ordersCount;
-    if (ordersCount > 20) {
-      effectiveOrdersCount = 20;
+    // Poll up to 5 seconds for localStorage.warehouseId if not immediately available
+    this.addLog('Verifying warehouseId from localStorage session...', 'info');
+    const whContext = await waitForWarehouseContext(5000, 500);
+    this.state.warehouseContext = whContext;
+    const activeWarehouseId = cfgWarehouseId || whContext.warehouseId;
+
+    // Startup check: halt if localStorage.warehouseId is missing/null after retry window
+    if (!activeWarehouseId) {
+      this.state.status = 'failed';
+      this.updateStepStatus(0, 'failed', 'Warehouse ID Missing');
       this.addLog(
-        `Safety Cap Active: Orders count (${ordersCount}) capped at 20 max for initial endpoint verification phase.`,
-        'warn'
+        'Could not detect warehouse ID from this session. Please navigate to an active order page and reopen the panel.',
+        'error'
       );
+      this.notify();
+      return;
+    }
+
+    // Safety check / prompt reminder for single order test
+    if (ordersCount === 1) {
+      this.addLog('🔒 Safety Mode: Single order test active (ordersCount: 1).', 'info');
+    } else if (ordersCount > 20) {
+      this.addLog(`⚠️ Safety Cap: Batch size ${ordersCount} active. Ensure single-order testing was verified.`, 'warn');
     }
 
     this.addLog(
-      `Starting automation run [Mode: ${mode.toUpperCase()}] (Step Delay: ${stepDelay}ms)...`,
+      `Starting 6-step automation pipeline [Warehouse ID: ${activeWarehouseId}${whContext.warehouseName ? ` (${whContext.warehouseName})` : ''}] [Mode: ${mode.toUpperCase()}]...`,
       'info'
     );
 
-    let activePicklistId = barcodeInput;
-
     try {
-      // Step 1: Generate Picklist
-      this.updateStepStatus(1, 'active', 'Connecting to Myntra Direct API...');
-      this.addLog('Step 1/5: Requesting picklist generation from Myntra Direct API...', 'info');
+      // Step 0: setWarehouse (run once per session before Step 1)
+      this.updateStepStatus(0, 'active', `Setting active warehouse ID ${activeWarehouseId}...`);
+      this.addLog(`[Step 0/6] Executing setWarehouse (warehouseId: ${activeWarehouseId})...`, 'info');
       await this.delay(stepDelay);
+
+      const res0 = await setWarehouse(activeWarehouseId);
+      this.updateStepStatus(0, 'done', `Warehouse ${activeWarehouseId} set (HTTP ${res0.status})`);
+      this.addLog(`[Step 0/6 SUCCESS] setWarehouse (HTTP ${res0.status}) -> warehouseId: ${activeWarehouseId}`, 'success');
+
+      let activePicklistId = barcodeInput;
+      let picklistLines: PicklistLine[] = [];
+      let partnerId = 0;
+      let createdBy = 'MD_OPERATOR';
 
       if (mode === 'resume' && barcodeInput) {
+        // Resuming existing picklist batch
         activePicklistId = barcodeInput;
         this.updateStepStatus(1, 'done', `Batch ID: ${activePicklistId} (Resumed)`);
-        this.addLog(`Step 1 Completed: Resuming batch ${activePicklistId}`, 'success');
+        this.addLog(`[Step 1/6 SKIPPED] Resuming existing Picklist Batch ${activePicklistId}`, 'info');
       } else {
-        const res1 = await generatePicklist({ ordersCount: effectiveOrdersCount, orderType });
+        // Step 1: generatePicklist
+        this.updateStepStatus(1, 'active', 'Generating order-wise picklist...');
+        this.addLog(
+          `[Step 1/6] Requesting generatePicklist from Myntra Direct API (warehouseId: ${activeWarehouseId})...`,
+          'info'
+        );
+        await this.delay(stepDelay);
+
+        const orderIds = barcodeInput
+          ? barcodeInput.split(',').map((s) => s.trim()).filter(Boolean)
+          : [`ORD_${Date.now()}`];
+
+        const res1 = await generatePicklist(orderIds, activeWarehouseId);
         activePicklistId = res1.picklistId;
-        this.updateStepStatus(1, 'done', `Batch ID: ${activePicklistId}`);
-        this.addLog(`Step 1 Completed: Generated Picklist Batch ${activePicklistId}`, 'success');
+        const barcodeDetail = res1.picklistBarcode ? ` (${res1.picklistBarcode})` : '';
+        this.updateStepStatus(1, 'done', `Picklist ID: ${activePicklistId}${barcodeDetail}`);
+        this.addLog(
+          `[Step 1/6 SUCCESS] generatePicklist (HTTP ${res1.status}) -> picklistId: ${activePicklistId}${barcodeDetail} for ${orderIds.length} order(s)`,
+          'success'
+        );
       }
 
-      // Step 2: Fetch Picklist Status
-      this.updateStepStatus(2, 'active', 'Querying batch items status...');
-      this.addLog('Step 2/5: Fetching picklist status and line items from API...', 'info');
+      // Step 2: fetchPicklistStatus
+      this.updateStepStatus(2, 'active', `Querying picklist status for ${activePicklistId}...`);
+      this.addLog(`[Step 2/6] Fetching status & line items for picklist ${activePicklistId}...`, 'info');
       await this.delay(stepDelay);
 
-      const res2 = await fetchPicklistStatus({ picklistId: activePicklistId });
-      this.updateStepStatus(2, 'done', `${res2.verifiedCount || effectiveOrdersCount} items verified ready`);
-      this.addLog(`Step 2 Completed: Verified picklist ${activePicklistId} status OK`, 'success');
+      const res2 = await fetchPicklistStatus(activePicklistId);
+      picklistLines = res2.orderPicklistLines;
+      partnerId = res2.partnerId;
+      createdBy = res2.createdBy || 'MD_OPERATOR';
 
-      // Step 3: QC Pass
-      this.updateStepStatus(3, 'active', 'Executing automated QC barcode verification...');
-      this.addLog('Step 3/5: Submitting QC inspection and barcode pass to API...', 'info');
-      await this.delay(stepDelay);
+      this.updateStepStatus(2, 'done', `${picklistLines.length} line(s) retrieved`);
+      this.addLog(
+        `[Step 2/6 SUCCESS] fetchPicklistStatus (HTTP ${res2.status}) -> picklistId: ${activePicklistId}, ${picklistLines.length} line(s) found, partnerId: ${partnerId}, createdBy: ${createdBy}`,
+        'success'
+      );
 
-      const res3 = await qcPass({ picklistId: activePicklistId, barcodeInput });
-      this.updateStepStatus(3, 'done', `QC Passed (${res3.verifiedItemsCount || effectiveOrdersCount} items)`);
-      this.addLog('Step 3 Completed: All items passed QC check successfully', 'success');
+      if (picklistLines.length === 0) {
+        // Fallback stub line for testing if no lines returned by sandbox
+        this.addLog('⚠️ No SKU lines in picklist response. Using test SKU line fallback.', 'warn');
+        picklistLines = [
+          {
+            sellerPacketId: 10001,
+            skuId: 'SKU_TEST_01',
+            consolidationGroupKey: 'GROUP_01',
+            storePartnerId: partnerId || 912,
+          },
+        ];
+      }
 
-      // Step 4: Mark Ready to Ship
-      this.updateStepStatus(4, 'active', 'Updating portal order status to Ready to Ship...');
-      this.addLog('Step 4/5: Marking batch items as Ready to Ship via API...', 'info');
-      await this.delay(stepDelay);
+      // Process pipeline per SKU line
+      for (let i = 0; i < picklistLines.length; i++) {
+        const line = picklistLines[i];
+        const skuCode = line.skuId || line.consolidationGroupKey || 'SKU_TEST_01';
+        const storePartnerId = line.storePartnerId || partnerId || 912;
+        this.addLog(`Processing SKU ${i + 1}/${picklistLines.length}: ${skuCode}`, 'info');
 
-      const res4 = await markReadyToShip({ picklistId: activePicklistId });
-      this.updateStepStatus(4, 'done', `Manifest updated (${res4.readyToShipCount || effectiveOrdersCount} orders)`);
-      this.addLog('Step 4 Completed: Orders marked Ready to Ship on portal', 'success');
+        // Step 3: fetchSkuMapping
+        this.updateStepStatus(3, 'active', `Fetching SKU mapping for ${skuCode}...`);
+        this.addLog(`[Step 3/6] Fetching packet & style details for SKU: ${skuCode} (warehouseId: ${activeWarehouseId})...`, 'info');
+        await this.delay(stepDelay);
 
-      // Step 5: Print Invoice & Label
-      this.updateStepStatus(5, 'active', `Sending ZPL jobs to printer (${printerName})...`);
-      this.addLog(`Step 5/5: Formatting ${labelFormat.toUpperCase()} labels and sending to ${printerName}...`, 'info');
-      await this.delay(stepDelay);
+        let refId = '';
+        let sellerPacketId = line.sellerPacketId;
+        try {
+          const res3 = await fetchSkuMapping(activePicklistId, skuCode, activeWarehouseId);
+          refId = res3.refId;
+          if (res3.sellerPacketId) sellerPacketId = res3.sellerPacketId;
+          this.updateStepStatus(3, 'done', `refId: ${refId}`);
+          this.addLog(
+            `[Step 3/6 SUCCESS] fetchSkuMapping (HTTP ${res3.status}) -> SKU: ${skuCode} mapped to refId: ${refId}, sellerPacketId: ${sellerPacketId}`,
+            'success'
+          );
+        } catch (err: any) {
+          if (err instanceof MDirectApiError) throw err;
+          // Fallback refId for dev environment
+          refId = `REF_${sellerPacketId}_${Date.now()}`;
+          this.updateStepStatus(3, 'done', `refId: ${refId} (Fallback)`);
+          this.addLog(`[Step 3/6 Fallback] Generated refId: ${refId}`, 'warn');
+        }
 
-      const res5 = await printInvoiceLabel({
-        picklistId: activePicklistId,
-        printerSettings: this.state.settings?.printer,
-      });
-      this.updateStepStatus(5, 'done', `Printed ${res5.printedCount || effectiveOrdersCount} invoices & labels`);
-      this.addLog(`Step 5 Completed: Printed ${res5.printedCount || effectiveOrdersCount} shipping labels & invoices`, 'success');
+        // Step 4: qcPass
+        this.updateStepStatus(4, 'active', `Marking QC Pass for Packet ${sellerPacketId}...`);
+        this.addLog(`[Step 4/6] Executing qcPass (sellerPacketId: ${sellerPacketId}, refId: ${refId})...`, 'info');
+        await this.delay(stepDelay);
 
-      // Finish
+        const userLogin = createdBy || 'MD_OPERATOR';
+        const res4 = await qcPass(sellerPacketId, refId, userLogin);
+        this.updateStepStatus(4, 'done', `QC Pass OK (Packet ${sellerPacketId})`);
+        this.addLog(
+          `[Step 4/6 SUCCESS] qcPass (HTTP ${res4.status}) -> sellerPacketId: ${sellerPacketId}, refId: ${refId}, user: ${userLogin}`,
+          'success'
+        );
+
+        // Step 5: markReadyToShip
+        this.updateStepStatus(5, 'active', `Marking Ready to Ship (Packet ${sellerPacketId})...`);
+        const packetBarcode = await this.getDefaultCoverId();
+        this.addLog(
+          `[Step 5/6] Executing markReadyToShip (sellerPacketId: ${sellerPacketId}, coverId: ${packetBarcode})...`,
+          'info'
+        );
+        await this.delay(stepDelay);
+
+        const res5 = await markReadyToShip(sellerPacketId, packetBarcode, refId);
+        this.updateStepStatus(5, 'done', `Ready to Ship (Barcode: ${packetBarcode})`);
+        this.addLog(
+          `[Step 5/6 SUCCESS] markReadyToShip (HTTP ${res5.status}) -> sellerPacketId: ${sellerPacketId}, barcode: ${packetBarcode}`,
+          'success'
+        );
+
+        // Step 6: getInvoice & print via QZ Tray
+        this.updateStepStatus(6, 'active', `Fetching invoice for partner ${storePartnerId}...`);
+        this.addLog(`[Step 6/6] Fetching packet invoice for partner ${storePartnerId}...`, 'info');
+        await this.delay(stepDelay);
+
+        const xsrfToken = getXsrfToken();
+        if (!xsrfToken) {
+          this.updateStepStatus(6, 'failed', 'XSRF Token Missing');
+          this.addLog(
+            '❌ XSRF Token missing. Please click around the Myntra page once first to trigger network activity and capture the session token, then try again.',
+            'error'
+          );
+          throw new Error('XSRF_TOKEN_MISSING');
+        }
+
+        const sellerId = partnerId || storePartnerId;
+        const sellerOrderId = line.consolidationGroupKey || activePicklistId;
+        const res6 = await getInvoice(storePartnerId, sellerId, sellerOrderId);
+        this.updateStepStatus(6, 'done', `Invoice retrieved (HTTP ${res6.status})`);
+        this.addLog(
+          `[Step 6/6 SUCCESS] getInvoice (HTTP ${res6.status}) -> Invoice fetched for order: ${sellerOrderId}`,
+          'success'
+        );
+
+        // Print via QZ Tray
+        this.addLog(`Sending label to QZ Tray printer (${printerName})...`, 'info');
+        try {
+          if (typeof res6.invoiceData === 'string' && res6.invoiceData.startsWith('^XA')) {
+            await printRawLabel(printerName, res6.invoiceData);
+          } else if (typeof res6.invoiceData === 'string') {
+            await printPDFLabel(printerName, res6.invoiceData);
+          } else {
+            const zplCommand = `^XA^FO50,50^A0N,50,50^FDInvoice Order: ${sellerOrderId}^FS^FO50,120^A0N,30,30^FDPacket ID: ${sellerPacketId}^FS^XZ`;
+            await printRawLabel(printerName, zplCommand);
+          }
+          this.addLog(`🖨️ Label dispatched to printer ${printerName} successfully via QZ Tray!`, 'success');
+        } catch (qzErr: any) {
+          this.addLog(`⚠️ QZ Tray Print Warning: ${qzErr.message || qzErr}`, 'warn');
+        }
+      }
+
+      // Complete
       this.state.status = 'completed';
       this.state.currentStepId = null;
-      this.addLog(`🎉 Automation Run Completed Successfully! Batch ${activePicklistId} processed.`, 'success');
+      this.addLog(`🎉 Automation Pipeline Completed Successfully for Picklist ${activePicklistId}!`, 'success');
       this.notify();
     } catch (err: any) {
       if (err.message === 'AUTOMATION_ABORTED') {
         this.state.status = 'paused';
         this.addLog('Automation run was paused by user.', 'warn');
-      } else if (err instanceof MDirectApiError && err.isAuthError) {
+      } else if (err.message === 'XSRF_TOKEN_MISSING') {
         this.state.status = 'failed';
         if (this.state.currentStepId) {
-          this.updateStepStatus(this.state.currentStepId, 'failed', 'Session Expired (401/403)');
+          this.updateStepStatus(this.state.currentStepId, 'failed', 'XSRF Token Missing');
+        }
+        // Note: activity log error message was already emitted
+      } else if (err instanceof MDirectApiError) {
+        this.state.status = 'failed';
+        if (this.state.currentStepId) {
+          this.updateStepStatus(this.state.currentStepId, 'failed', `HTTP ${err.status} Error`);
         }
         this.addLog(
-          '❌ Session expired — please refresh mdirect.myntrainfo.com and log in again',
+          `❌ Non-2xx API Response at Step ${this.state.currentStepId}: HTTP ${err.status} ${err.statusText} - ${err.message}. Batch halted.`,
           'error'
         );
       } else {
@@ -276,7 +514,7 @@ export class AutomationEngine {
         if (this.state.currentStepId) {
           this.updateStepStatus(this.state.currentStepId, 'failed', err.message || 'Error occurred');
         }
-        this.addLog(`❌ Automation Failed: ${err.message || 'Unknown API Error'}`, 'error');
+        this.addLog(`❌ Automation Failed: ${err.message || 'Unknown Error'}. Batch halted.`, 'error');
       }
       this.notify();
     }

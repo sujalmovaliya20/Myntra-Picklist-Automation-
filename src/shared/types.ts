@@ -15,6 +15,7 @@ export interface PrinterSettings {
 
 export interface CoverIdBarcodeSettings {
   prefix: string;
+  defaultCoverId: string;
   autoSubmit: boolean;
   minLength: number;
   validateCheckDigit: boolean;
@@ -55,6 +56,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   },
   coverIdBarcode: {
     prefix: 'MYN-',
+    defaultCoverId: 'MYN-COVER-01',
     autoSubmit: true,
     minLength: 8,
     validateCheckDigit: false,

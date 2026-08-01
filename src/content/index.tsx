@@ -6,6 +6,7 @@ import { getPanelStyles } from './styles/panelStyles';
 import { FABButton } from './components/FABButton';
 import { AutomationPanel } from './components/AutomationPanel';
 import { globalAutomationEngine } from './automationEngine';
+import { initXsrfInterceptor } from './xsrfInterceptor';
 
 // Check extension runtime environment
 function isRuntimeAvailable(): boolean {
@@ -107,37 +108,16 @@ function getSellerContext() {
       return { status: 'NOT_LOGGED_IN' };
     }
 
-    const SELECTORS = {
-      storePartnerId: '.store-partner-id-selector, [data-partner-id]',
-      warehouseId: '#warehouse-id-el, .wh-info-id, [data-warehouse-id]',
-      sellerId: '.seller-details-id, [data-seller-id]',
-    };
-
-    const extractText = (selector: string): string => {
-      const el = document.querySelector(selector);
-      if (!el) return '';
-
-      if (el instanceof HTMLInputElement) {
-        return el.value.trim();
-      }
-
-      if (el instanceof HTMLElement) {
-        const attrVal = el.dataset.partnerId || el.dataset.warehouseId || el.dataset.sellerId;
-        if (attrVal) return attrVal.trim();
-      }
-
-      return el.textContent?.trim() || '';
-    };
-
-    const storePartnerId = extractText(SELECTORS.storePartnerId);
-    const warehouseId = extractText(SELECTORS.warehouseId);
-    const sellerId = extractText(SELECTORS.sellerId);
+    const warehouseId = localStorage.getItem('warehouseId') || localStorage.getItem('warehouse_id') || '';
+    const sellerId = localStorage.getItem('ownerId') || localStorage.getItem('owner_id') || localStorage.getItem('sellerId') || '';
+    const warehouseName = localStorage.getItem('warehouseName') || localStorage.getItem('warehouse_name') || '';
 
     return {
       status: 'CONNECTED',
-      storePartnerId: storePartnerId || 'PARTNER_MKN_912',
-      warehouseId: warehouseId || 'WH_BLR_01',
-      sellerId: sellerId || 'SELLER_MYN_456',
+      storePartnerId: '',
+      warehouseId: warehouseId || '',
+      sellerId: sellerId || '',
+      warehouseName,
     };
   } catch (err: any) {
     return { status: 'ERROR', error: err.message };
@@ -177,6 +157,9 @@ function setupMessageListeners() {
 
 // Main Initialization Function
 function init() {
+  // Always initialize XSRF Token Interceptor
+  initXsrfInterceptor();
+
   // Only inject on Myntra Direct portal or in non-extension dev context
   if (
     typeof window !== 'undefined' &&

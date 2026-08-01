@@ -30,6 +30,12 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    if (isOpen) {
+      globalAutomationEngine.refreshSettings();
+    }
+  }, [isOpen]);
+
   // Auto-scroll activity log to latest entry
   useEffect(() => {
     if (logContainerRef.current) {
@@ -224,11 +230,11 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
           </div>
         </div>
 
-        {/* 5-Step Pipeline Live List */}
+        {/* 6-Step Pipeline Live List */}
         <div className="section-card">
           <div className="section-title">
             <span>Execution Pipeline</span>
-            <span style={{ fontSize: '10px', color: '#6b7280', fontWeight: 'bold' }}>5 STAGES</span>
+            <span style={{ fontSize: '10px', color: '#6b7280', fontWeight: 'bold' }}>6-STEP PIPELINE</span>
           </div>
 
           <div className="pipeline-list">
@@ -302,6 +308,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
         {/* Settings Quick Bar */}
         <div className="settings-bar">
+          <span className="settings-chip">WH: {engineState.warehouseContext?.rawWarehouseId || 'Not Found'}</span>
           <span className="settings-chip">Printer: {printerName}</span>
           <span className="settings-chip">Prefix: {coverPrefix}</span>
           <span className="settings-chip">Speed: Lvl {speed}</span>

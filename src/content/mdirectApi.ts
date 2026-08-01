@@ -1,246 +1,429 @@
 /**
- * API Client Module for Myntra Direct (mdirect.myntrainfo.com)
+ * API Client Module for Myntra Direct (partnersapi.myntrainfo.com)
  *
- * Provides typed fetch wrappers with credentials: 'include' for automatic session
- * cookie handling. Uses placeholder endpoints marked with TODO comments until exact
- * URLs, HTTP methods, headers, and request body shapes are captured from DevTools Network tab.
+ * Implements exact captured endpoints, methods, headers, and payloads with credentials: 'include'.
  */
+
+import { getXsrfToken } from './xsrfInterceptor';
+
+export const BASE_DOMAIN = 'https://partnersapi.myntrainfo.com';
 
 export class MDirectApiError extends Error {
   public status: number;
   public statusText: string;
   public isAuthError: boolean;
+  public responseBody?: any;
 
-  constructor(message: string, status: number, statusText: string) {
+  constructor(message: string, status: number, statusText: string, responseBody?: any) {
     super(message);
     this.name = 'MDirectApiError';
     this.status = status;
     this.statusText = statusText;
     this.isAuthError = status === 401 || status === 403;
+    this.responseBody = responseBody;
   }
 }
 
+interface ApiFetchOptions extends RequestInit {
+  serviceHeader?: string;
+  xsrfToken?: string | null;
+}
+
+export interface ApiFetchResult<T = any> {
+  status: number;
+  statusText: string;
+  data: T;
+}
+
 /**
- * Base fetch wrapper with credentials: 'include' and automatic status verification.
+ * Base fetch wrapper with credentials: 'include' and common headers.
  */
-async function apiFetch<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const defaultHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json, text/plain, */*',
+async function apiFetch<T = any>(
+  endpointPath: string,
+  options: ApiFetchOptions = {}
+): Promise<ApiFetchResult<T>> {
+  const method = (options.method || 'GET').toUpperCase();
+  const url = endpointPath.startsWith('http') ? endpointPath : `${BASE_DOMAIN}${endpointPath}`;
+
+  const headers: Record<string, string> = {
+    'accept': 'application/json',
+    'x-myntra-app-name': 'mdirect',
+    'x-myntra-client-id': 'mdirect',
+    'x-requested-with': 'XMLHttpRequest',
   };
 
-  const response = await fetch(endpoint, {
+  if (method === 'PUT') {
+    headers['content-type'] = 'application/json';
+  }
+
+  if (options.serviceHeader) {
+    headers['x-myntra-mdirect-service'] = options.serviceHeader;
+  }
+
+  if (options.xsrfToken) {
+    headers['x-myntra-xsrf-token'] = options.xsrfToken;
+  }
+
+  if (options.headers) {
+    Object.assign(headers, options.headers);
+  }
+
+  const response = await fetch(url, {
     credentials: 'include',
     ...options,
-    headers: {
-      ...defaultHeaders,
-      ...options.headers,
-    },
+    headers,
   });
 
-  if (!response.ok) {
-    let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-    try {
-      const errorBody = await response.json();
-      if (errorBody?.message) {
-        errorMessage = errorBody.message;
-      } else if (errorBody?.error) {
-        errorMessage = errorBody.error;
+  let responseData: any = null;
+  try {
+    const text = await response.text();
+    if (text) {
+      try {
+        responseData = JSON.parse(text);
+      } catch {
+        responseData = text;
       }
-    } catch (_err) {
-      // Non-JSON error payload fallback
     }
-    throw new MDirectApiError(errorMessage, response.status, response.statusText);
-  }
-
-  try {
-    return await response.json();
   } catch (_err) {
-    // Handling empty or non-JSON success responses
-    return {} as T;
+    responseData = null;
   }
-}
 
-export interface GeneratePicklistParams {
-  ordersCount: number;
-  orderType: string;
-}
+  if (!response.ok) {
+    let message = `HTTP ${response.status}: ${response.statusText}`;
+    if (responseData && typeof responseData === 'object') {
+      message = responseData.message || responseData.error || responseData.errorMessage || message;
+    } else if (typeof responseData === 'string' && responseData.trim()) {
+      message = responseData;
+    }
+    throw new MDirectApiError(message, response.status, response.statusText, responseData);
+  }
 
-export interface GeneratePicklistResponse {
-  picklistId: string;
-  totalOrders: number;
-  status: string;
+  return {
+    status: response.status,
+    statusText: response.statusText,
+    data: responseData as T,
+  };
 }
 
 /**
- * Step 1: Generate Picklist
- * // TODO: confirm endpoint from Network tab (URL, HTTP method, headers, request payload)
+ * Step 0: setWarehouse(warehouseId: number)
+ * Run once per automation session, before step 1
+ * GET /api/mdirect/partners/setWarehouse?warehouseId={warehouseId}
+ * header: x-myntra-mdirect-service: vms.partners.setWarehouse
  */
-export async function generatePicklist(params: GeneratePicklistParams): Promise<GeneratePicklistResponse> {
-  // TODO: confirm endpoint from Network tab
-  const ENDPOINT = 'https://mdirect.myntrainfo.com/api/v1/picklists/generate';
-
-  try {
-    return await apiFetch<GeneratePicklistResponse>(ENDPOINT, {
-      method: 'POST',
-      body: JSON.stringify({
-        order_count: params.ordersCount,
-        order_type: params.orderType,
-      }),
-    });
-  } catch (err) {
-    if (err instanceof MDirectApiError) throw err;
-    // Fallback stub for dev / uncaptured testing environment
-    console.warn('[MDirect API] Using stub fallback for generatePicklist. Capture actual endpoint from Network tab.');
-    const mockBatchId = `PK-${Math.floor(10000000 + Math.random() * 90000000)}`;
-    return {
-      picklistId: mockBatchId,
-      totalOrders: params.ordersCount,
-      status: 'GENERATED',
-    };
-  }
+export async function setWarehouse(warehouseId: number): Promise<ApiFetchResult> {
+  return await apiFetch(`/api/mdirect/partners/setWarehouse?warehouseId=${warehouseId}`, {
+    method: 'GET',
+    serviceHeader: 'vms.partners.setWarehouse',
+  });
 }
 
-export interface FetchPicklistStatusParams {
+export interface GeneratePicklistResult {
   picklistId: string;
-}
-
-export interface FetchPicklistStatusResponse {
-  picklistId: string;
-  verifiedCount: number;
-  status: string;
+  picklistBarcode?: string;
+  status: number;
+  raw: any;
 }
 
 /**
- * Step 2: Fetch Picklist Status
- * // TODO: confirm endpoint from Network tab (URL, HTTP method, headers, response shape)
+ * Step 1: generatePicklist(orderIds: string[], warehouseId: number)
+ * PUT /api/mdirect/orders/generatePicklistOrderWise
+ * header: x-myntra-mdirect-service: genie.orders.generatePicklistOrderWise
+ * body: { picklistCreationWithOrdersRequest: { uniqueGroupKeys: orderIds, priority: false }, warehouseId }
+ *
+ * Real response shape:
+ * {
+ *   "orderPickListResponse": {
+ *     "status": { "statusCode": 3, "statusMessage": "Success", "statusType": "SUCCESS", "totalCount": 1 },
+ *     "data": {
+ *       "orderPicklist": {
+ *         "id": 21111302,
+ *         "barcode": "OP21111302",
+ *         "orderPicklistStatus": "CREATED",
+ *         "partnerId": 89315,
+ *         "warehouseId": 91971,
+ *         ...
+ *       }
+ *     }
+ *   }
+ * }
  */
-export async function fetchPicklistStatus(params: FetchPicklistStatusParams): Promise<FetchPicklistStatusResponse> {
-  // TODO: confirm endpoint from Network tab
-  const ENDPOINT = `https://mdirect.myntrainfo.com/api/v1/picklists/${encodeURIComponent(params.picklistId)}/status`;
+export async function generatePicklist(
+  orderIds: string[],
+  warehouseId: number
+): Promise<GeneratePicklistResult> {
+  const res = await apiFetch('/api/mdirect/orders/generatePicklistOrderWise', {
+    method: 'PUT',
+    serviceHeader: 'genie.orders.generatePicklistOrderWise',
+    body: JSON.stringify({
+      picklistCreationWithOrdersRequest: {
+        uniqueGroupKeys: orderIds,
+        priority: false,
+      },
+      warehouseId,
+    }),
+  });
 
-  try {
-    return await apiFetch<FetchPicklistStatusResponse>(ENDPOINT, {
+  // Target confirmed real capture shape
+  const orderPicklist = res.data?.orderPickListResponse?.data?.orderPicklist;
+
+  let rawId = orderPicklist?.id;
+  let picklistBarcode = orderPicklist?.barcode ? String(orderPicklist.barcode) : undefined;
+
+  // Fallbacks for general object/array shapes
+  if (!rawId && rawId !== 0) {
+    const dataArr = Array.isArray(res.data?.data)
+      ? res.data.data
+      : Array.isArray(res.data)
+      ? res.data
+      : [res.data];
+
+    rawId = dataArr?.[0]?.id || res.data?.id || res.data?.picklistId;
+    if (!picklistBarcode) {
+      picklistBarcode = dataArr?.[0]?.barcode || res.data?.barcode;
+    }
+  }
+
+  if (!rawId && rawId !== 0) {
+    const rawDump = typeof res.data === 'object' ? JSON.stringify(res.data) : String(res.data);
+    throw new Error(
+      `Failed to extract picklistId from generatePicklist response. HTTP Status: ${res.status}. Response Body: ${rawDump}`
+    );
+  }
+
+  const picklistId = String(rawId);
+
+  return {
+    picklistId,
+    picklistBarcode,
+    status: res.status,
+    raw: res.data,
+  };
+}
+
+export interface PicklistLine {
+  sellerPacketId: number;
+  skuId: string;
+  consolidationGroupKey: string;
+  storePartnerId: number;
+}
+
+export interface FetchPicklistStatusResult {
+  picklistId: string;
+  orderPicklistLines: PicklistLine[];
+  partnerId: number;
+  createdBy: string;
+  status: number;
+  raw: any;
+}
+
+/**
+ * Step 2: fetchPicklistStatus(picklistId: string)
+ * GET /api/mdirect/packets/{picklistId}
+ * header: x-myntra-mdirect-service: genie.orders.getPicklist
+ * extract: data[0].orderPicklistLines[] -> array of { sellerPacketId, skuId, consolidationGroupKey, storePartnerId }, data[0].partnerId, data[0].createdBy
+ */
+export async function fetchPicklistStatus(picklistId: string): Promise<FetchPicklistStatusResult> {
+  const res = await apiFetch(`/api/mdirect/packets/${encodeURIComponent(picklistId)}`, {
+    method: 'GET',
+    serviceHeader: 'genie.orders.getPicklist',
+  });
+
+  const dataArr = Array.isArray(res.data?.data)
+    ? res.data.data
+    : Array.isArray(res.data)
+    ? res.data
+    : [res.data];
+
+  const firstItem = dataArr?.[0] || res.data?.orderPicklist || {};
+  const partnerId = Number(firstItem.partnerId || 0);
+  const createdBy = String(firstItem.createdBy || '');
+
+  const rawLines = firstItem.orderPicklistLines || res.data?.orderPicklistLines || [];
+  const orderPicklistLines: PicklistLine[] = Array.isArray(rawLines)
+    ? rawLines.map((line: any) => ({
+        sellerPacketId: Number(line.sellerPacketId),
+        skuId: String(line.skuId || line.skuCode || ''),
+        consolidationGroupKey: String(line.consolidationGroupKey || ''),
+        storePartnerId: Number(line.storePartnerId || partnerId || 0),
+      }))
+    : [];
+
+  return {
+    picklistId,
+    orderPicklistLines,
+    partnerId,
+    createdBy,
+    status: res.status,
+    raw: res.data,
+  };
+}
+
+export interface FetchSkuMappingResult {
+  refId: string;
+  sellerPacketId: number;
+  skuId: string;
+  status: number;
+  raw: any;
+}
+
+/**
+ * Step 3: fetchSkuMapping(picklistId: string, skuCode: string, warehouseId: number)
+ * GET /api/mdirect/packets/{picklistId}/items?skuCode={skuCode}&warehouseId={warehouseId}
+ * header: x-myntra-mdirect-service: genie.orders.getPacketAndStyleDetailsByPicklistAndSku
+ * extract from response: data.packetInfo.packetItems[0].refId (direct field, use as-is), .sellerPacketId, .skuId
+ */
+export async function fetchSkuMapping(
+  picklistId: string,
+  skuCode: string,
+  warehouseId: number
+): Promise<FetchSkuMappingResult> {
+  const res = await apiFetch(
+    `/api/mdirect/packets/${encodeURIComponent(picklistId)}/items?skuCode=${encodeURIComponent(skuCode)}&warehouseId=${warehouseId}`,
+    {
       method: 'GET',
-    });
-  } catch (err) {
-    if (err instanceof MDirectApiError) throw err;
-    console.warn('[MDirect API] Using stub fallback for fetchPicklistStatus. Capture actual endpoint from Network tab.');
-    return {
-      picklistId: params.picklistId,
-      verifiedCount: 10,
-      status: 'VERIFIED',
-    };
+      serviceHeader: 'genie.orders.getPacketAndStyleDetailsByPicklistAndSku',
+    }
+  );
+
+  const packetInfo = res.data?.data?.packetInfo || res.data?.packetInfo || res.data;
+  const packetItems = packetInfo?.packetItems || [];
+  const firstItem = packetItems[0] || {};
+
+  const refId = firstItem.refId ? String(firstItem.refId) : '';
+  const sellerPacketId = Number(firstItem.sellerPacketId || 0);
+  const skuId = String(firstItem.skuId || skuCode);
+
+  if (!refId) {
+    const rawDump = typeof res.data === 'object' ? JSON.stringify(res.data) : String(res.data);
+    throw new Error(
+      `Failed to extract refId from fetchSkuMapping response for SKU "${skuCode}". HTTP Status: ${res.status}. Response Body: ${rawDump}`
+    );
   }
+
+  return {
+    refId,
+    sellerPacketId,
+    skuId,
+    status: res.status,
+    raw: res.data,
+  };
 }
 
-export interface QcPassParams {
-  picklistId: string;
-  barcodeInput?: string;
-}
-
-export interface QcPassResponse {
-  picklistId: string;
-  qcPassed: boolean;
-  verifiedItemsCount: number;
+export interface QcPassResult {
+  sellerPacketId: number;
+  refId: string;
+  status: number;
+  raw: any;
 }
 
 /**
- * Step 3: QC Pass
- * // TODO: confirm endpoint from Network tab (URL, HTTP method, headers, request payload)
+ * Step 4: qcPass(sellerPacketId: number, refId: string, userLogin: string)
+ * PUT /api/mdirect/packets/items/qcpass
+ * header: x-myntra-mdirect-service: packman.orders.markItemsQCPass
+ * body: { sellerPacketId, clientId: "FulfilmentOrder", packetItems: [{ refId, userLogin }] }
  */
-export async function qcPass(params: QcPassParams): Promise<QcPassResponse> {
-  // TODO: confirm endpoint from Network tab
-  const ENDPOINT = `https://mdirect.myntrainfo.com/api/v1/picklists/${encodeURIComponent(params.picklistId)}/qc-pass`;
+export async function qcPass(
+  sellerPacketId: number,
+  refId: string,
+  userLogin: string
+): Promise<QcPassResult> {
+  const res = await apiFetch('/api/mdirect/packets/items/qcpass', {
+    method: 'PUT',
+    serviceHeader: 'packman.orders.markItemsQCPass',
+    body: JSON.stringify({
+      sellerPacketId,
+      clientId: 'FulfilmentOrder',
+      packetItems: [{ refId, userLogin }],
+    }),
+  });
 
-  try {
-    return await apiFetch<QcPassResponse>(ENDPOINT, {
-      method: 'POST',
-      body: JSON.stringify({
-        barcode: params.barcodeInput || '',
-      }),
-    });
-  } catch (err) {
-    if (err instanceof MDirectApiError) throw err;
-    console.warn('[MDirect API] Using stub fallback for qcPass. Capture actual endpoint from Network tab.');
-    return {
-      picklistId: params.picklistId,
-      qcPassed: true,
-      verifiedItemsCount: 10,
-    };
-  }
+  return {
+    sellerPacketId,
+    refId,
+    status: res.status,
+    raw: res.data,
+  };
 }
 
-export interface MarkReadyToShipParams {
-  picklistId: string;
-}
-
-export interface MarkReadyToShipResponse {
-  picklistId: string;
-  readyToShipCount: number;
-  status: string;
+export interface MarkReadyToShipResult {
+  sellerPacketId: number;
+  packetBarcode: string;
+  refId: string;
+  status: number;
+  raw: any;
 }
 
 /**
- * Step 4: Mark Ready to Ship
- * // TODO: confirm endpoint from Network tab (URL, HTTP method, headers, request payload)
+ * Step 5: markReadyToShip(sellerPacketId: number, packetBarcode: string, refId: string)
+ * PUT /api/mdirect/packets/{sellerPacketId}/ready-to-ship
+ * header: x-myntra-mdirect-service: packman.orders.markReadyToDispatch
+ * body: { sellerPacketId, packetBarcode, clientId: "FulfilmentOrder", packetItems: [{ refId }] }
+ * packetBarcode sourced from user's Default Cover ID setting (chrome.storage.local)
  */
-export async function markReadyToShip(params: MarkReadyToShipParams): Promise<MarkReadyToShipResponse> {
-  // TODO: confirm endpoint from Network tab
-  const ENDPOINT = `https://mdirect.myntrainfo.com/api/v1/picklists/${encodeURIComponent(params.picklistId)}/ready-to-ship`;
+export async function markReadyToShip(
+  sellerPacketId: number,
+  packetBarcode: string,
+  refId: string
+): Promise<MarkReadyToShipResult> {
+  const res = await apiFetch(`/api/mdirect/packets/${sellerPacketId}/ready-to-ship`, {
+    method: 'PUT',
+    serviceHeader: 'packman.orders.markReadyToDispatch',
+    body: JSON.stringify({
+      sellerPacketId,
+      packetBarcode,
+      clientId: 'FulfilmentOrder',
+      packetItems: [{ refId }],
+    }),
+  });
 
-  try {
-    return await apiFetch<MarkReadyToShipResponse>(ENDPOINT, {
-      method: 'POST',
-      body: JSON.stringify({
-        status: 'READY_TO_SHIP',
-      }),
-    });
-  } catch (err) {
-    if (err instanceof MDirectApiError) throw err;
-    console.warn('[MDirect API] Using stub fallback for markReadyToShip. Capture actual endpoint from Network tab.');
-    return {
-      picklistId: params.picklistId,
-      readyToShipCount: 10,
-      status: 'READY_TO_SHIP',
-    };
-  }
+  return {
+    sellerPacketId,
+    packetBarcode,
+    refId,
+    status: res.status,
+    raw: res.data,
+  };
 }
 
-export interface PrintInvoiceLabelParams {
-  picklistId: string;
-  printerSettings?: any;
-}
-
-export interface PrintInvoiceLabelResponse {
-  picklistId: string;
-  printedCount: number;
-  format: string;
+export interface GetInvoiceResult {
+  storePartnerId: number;
+  sellerId: number;
+  sellerOrderId: string;
+  status: number;
+  invoiceData: any;
+  raw: any;
 }
 
 /**
- * Step 5: Print Invoice & Label
- * // TODO: confirm endpoint from Network tab (URL, HTTP method, headers, request payload)
+ * Step 6: getInvoice(storePartnerId: number, sellerId: number, sellerOrderId: string)
+ * GET /api/mdirect/orders/getPacketInvoice/{storePartnerId}?sellerId={sellerId}&campaignEnriched=false&sellerOrderId={sellerOrderId}
+ * REQUIRES x-myntra-xsrf-token header via getXsrfToken() — if null, halt with Activity Log message asking user to click around the page once first
  */
-export async function printInvoiceLabel(params: PrintInvoiceLabelParams): Promise<PrintInvoiceLabelResponse> {
-  // TODO: confirm endpoint from Network tab
-  const ENDPOINT = `https://mdirect.myntrainfo.com/api/v1/picklists/${encodeURIComponent(params.picklistId)}/print`;
-
-  try {
-    return await apiFetch<PrintInvoiceLabelResponse>(ENDPOINT, {
-      method: 'POST',
-      body: JSON.stringify({
-        printer: params.printerSettings?.deviceId || 'default',
-        format: params.printerSettings?.labelFormat || 'zpl',
-      }),
-    });
-  } catch (err) {
-    if (err instanceof MDirectApiError) throw err;
-    console.warn('[MDirect API] Using stub fallback for printInvoiceLabel. Capture actual endpoint from Network tab.');
-    return {
-      picklistId: params.picklistId,
-      printedCount: 10,
-      format: params.printerSettings?.labelFormat || 'zpl',
-    };
+export async function getInvoice(
+  storePartnerId: number,
+  sellerId: number,
+  sellerOrderId: string
+): Promise<GetInvoiceResult> {
+  const token = getXsrfToken();
+  if (!token) {
+    throw new Error('XSRF_TOKEN_MISSING');
   }
+
+  const res = await apiFetch(
+    `/api/mdirect/orders/getPacketInvoice/${storePartnerId}?sellerId=${sellerId}&campaignEnriched=false&sellerOrderId=${encodeURIComponent(sellerOrderId)}`,
+    {
+      method: 'GET',
+      xsrfToken: token,
+    }
+  );
+
+  return {
+    storePartnerId,
+    sellerId,
+    sellerOrderId,
+    status: res.status,
+    invoiceData: res.data,
+    raw: res.data,
+  };
 }

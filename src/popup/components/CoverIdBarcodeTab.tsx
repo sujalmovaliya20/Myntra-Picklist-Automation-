@@ -71,6 +71,18 @@ const CoverIdBarcodeTab: React.FC<Props> = ({ settings, onChange }) => {
         </div>
 
         <div className="form-group">
+          <label htmlFor="default-cover-input">Default Cover ID</label>
+          <input
+            id="default-cover-input"
+            type="text"
+            className="input-text"
+            placeholder="e.g. MYN-COVER-01"
+            value={settings.defaultCoverId || ''}
+            onChange={(e) => onChange('defaultCoverId', e.target.value)}
+          />
+        </div>
+
+        <div className="form-group">
           <label htmlFor="min-length-input">Minimum Characters Length</label>
           <input
             id="min-length-input"
