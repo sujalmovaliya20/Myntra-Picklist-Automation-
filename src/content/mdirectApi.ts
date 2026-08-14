@@ -2,6 +2,11 @@
  * API Client Module for Myntra Direct (partnersapi.myntrainfo.com)
  *
  * Implements exact captured endpoints, methods, headers, and payloads with credentials: 'include'.
+ *
+ * SAFETY RULE FOR FUTURE EDITS:
+ * Do NOT touch or override any browser-set headers — User-Agent, sec-ch-ua, sec-ch-ua-platform,
+ * and sec-fetch-* headers must NEVER be manually set or spoofed anywhere in this module.
+ * These headers MUST only ever come automatically from the real browser via fetch() with credentials: 'include'.
  */
 
 import { getXsrfToken } from './xsrfInterceptor';
@@ -21,6 +26,23 @@ export class MDirectApiError extends Error {
     this.statusText = statusText;
     this.isAuthError = status === 401 || status === 403;
     this.responseBody = responseBody;
+  }
+}
+
+/**
+ * Custom Error for business-logic rejections from Myntra API (HTTP 200 with statusType: 'ERROR').
+ * Used to isolate per-order failures (inventory holds, state rejections) without halting technical execution.
+ */
+export class MDirectBusinessError extends Error {
+  public isBusinessError: boolean = true;
+  public statusCode?: number | string;
+  public statusMessage?: string;
+
+  constructor(message: string, statusCode?: number | string, statusMessage?: string) {
+    super(message);
+    this.name = 'MDirectBusinessError';
+    this.statusCode = statusCode;
+    this.statusMessage = statusMessage;
   }
 }
 
@@ -106,16 +128,60 @@ async function apiFetch<T = any>(
 }
 
 /**
+ * Helper to inspect Myntra API response payload for business error wrappers (HTTP 200 with statusType: 'ERROR').
+ * Throws MDirectBusinessError if statusType indicates business rejection.
+ */
+export function checkMyntraResponseStatus(data: any): void {
+  if (!data || typeof data !== 'object') return;
+
+  // Search common paths where Myntra wraps status
+  const statusObj =
+    data.orderPickListResponse?.status ||
+    data.status ||
+    data.data?.status ||
+    data.orderPicklistStatusResponse?.status ||
+    data.packmanResponse?.status ||
+    (data.statusType ? data : null);
+
+  if (statusObj && typeof statusObj === 'object') {
+    const statusType = String(statusObj.statusType || data.statusType || '').toUpperCase();
+    const statusCode = statusObj.statusCode ?? data.statusCode ?? '';
+    const statusMessage =
+      statusObj.statusMessage ||
+      statusObj.message ||
+      data.statusMessage ||
+      data.message ||
+      '';
+
+    if (statusType === 'ERROR' || statusType === 'FAILED' || statusType === 'FAILURE') {
+      const codePart = statusCode !== '' ? `, code ${statusCode}` : '';
+      const msgPart = statusMessage || 'Myntra API returned error status';
+      throw new MDirectBusinessError(
+        `Myntra rejected — ${msgPart}${codePart}`,
+        statusCode,
+        statusMessage
+      );
+    }
+  }
+
+  if (data.error && typeof data.error === 'string' && data.success === false) {
+    throw new MDirectBusinessError(`Myntra rejected — ${data.error}`);
+  }
+}
+
+/**
  * Step 0: setWarehouse(warehouseId: number)
  * Run once per automation session, before step 1
  * GET /api/mdirect/partners/setWarehouse?warehouseId={warehouseId}
  * header: x-myntra-mdirect-service: vms.partners.setWarehouse
  */
 export async function setWarehouse(warehouseId: number): Promise<ApiFetchResult> {
-  return await apiFetch(`/api/mdirect/partners/setWarehouse?warehouseId=${warehouseId}`, {
+  const res = await apiFetch(`/api/mdirect/partners/setWarehouse?warehouseId=${warehouseId}`, {
     method: 'GET',
     serviceHeader: 'vms.partners.setWarehouse',
   });
+  checkMyntraResponseStatus(res.data);
+  return res;
 }
 
 export interface GeneratePicklistResult {
@@ -130,23 +196,6 @@ export interface GeneratePicklistResult {
  * PUT /api/mdirect/orders/generatePicklistOrderWise
  * header: x-myntra-mdirect-service: genie.orders.generatePicklistOrderWise
  * body: { picklistCreationWithOrdersRequest: { uniqueGroupKeys: orderIds, priority: false }, warehouseId }
- *
- * Real response shape:
- * {
- *   "orderPickListResponse": {
- *     "status": { "statusCode": 3, "statusMessage": "Success", "statusType": "SUCCESS", "totalCount": 1 },
- *     "data": {
- *       "orderPicklist": {
- *         "id": 21111302,
- *         "barcode": "OP21111302",
- *         "orderPicklistStatus": "CREATED",
- *         "partnerId": 89315,
- *         "warehouseId": 91971,
- *         ...
- *       }
- *     }
- *   }
- * }
  */
 export async function generatePicklist(
   orderIds: string[],
@@ -163,6 +212,8 @@ export async function generatePicklist(
       warehouseId,
     }),
   });
+
+  checkMyntraResponseStatus(res.data);
 
   // Target confirmed real capture shape
   const orderPicklist = res.data?.orderPickListResponse?.data?.orderPicklist;
@@ -221,13 +272,14 @@ export interface FetchPicklistStatusResult {
  * Step 2: fetchPicklistStatus(picklistId: string)
  * GET /api/mdirect/packets/{picklistId}
  * header: x-myntra-mdirect-service: genie.orders.getPicklist
- * extract: data[0].orderPicklistLines[] -> array of { sellerPacketId, skuId, consolidationGroupKey, storePartnerId }, data[0].partnerId, data[0].createdBy
  */
 export async function fetchPicklistStatus(picklistId: string): Promise<FetchPicklistStatusResult> {
   const res = await apiFetch(`/api/mdirect/packets/${encodeURIComponent(picklistId)}`, {
     method: 'GET',
     serviceHeader: 'genie.orders.getPicklist',
   });
+
+  checkMyntraResponseStatus(res.data);
 
   const dataArr = Array.isArray(res.data?.data)
     ? res.data.data
@@ -271,7 +323,6 @@ export interface FetchSkuMappingResult {
  * Step 3: fetchSkuMapping(picklistId: string, skuCode: string, warehouseId: number)
  * GET /api/mdirect/packets/{picklistId}/items?skuCode={skuCode}&warehouseId={warehouseId}
  * header: x-myntra-mdirect-service: genie.orders.getPacketAndStyleDetailsByPicklistAndSku
- * extract from response: data.packetInfo.packetItems[0].refId (direct field, use as-is), .sellerPacketId, .skuId
  */
 export async function fetchSkuMapping(
   picklistId: string,
@@ -285,6 +336,8 @@ export async function fetchSkuMapping(
       serviceHeader: 'genie.orders.getPacketAndStyleDetailsByPicklistAndSku',
     }
   );
+
+  checkMyntraResponseStatus(res.data);
 
   const packetInfo = res.data?.data?.packetInfo || res.data?.packetInfo || res.data;
   const packetItems = packetInfo?.packetItems || [];
@@ -338,6 +391,8 @@ export async function qcPass(
     }),
   });
 
+  checkMyntraResponseStatus(res.data);
+
   return {
     sellerPacketId,
     refId,
@@ -359,7 +414,6 @@ export interface MarkReadyToShipResult {
  * PUT /api/mdirect/packets/{sellerPacketId}/ready-to-ship
  * header: x-myntra-mdirect-service: packman.orders.markReadyToDispatch
  * body: { sellerPacketId, packetBarcode, clientId: "FulfilmentOrder", packetItems: [{ refId }] }
- * packetBarcode sourced from user's Default Cover ID setting (chrome.storage.local)
  */
 export async function markReadyToShip(
   sellerPacketId: number,
@@ -376,6 +430,8 @@ export async function markReadyToShip(
       packetItems: [{ refId }],
     }),
   });
+
+  checkMyntraResponseStatus(res.data);
 
   return {
     sellerPacketId,
@@ -398,7 +454,7 @@ export interface GetInvoiceResult {
 /**
  * Step 6: getInvoice(storePartnerId: number, sellerId: number, sellerOrderId: string)
  * GET /api/mdirect/orders/getPacketInvoice/{storePartnerId}?sellerId={sellerId}&campaignEnriched=false&sellerOrderId={sellerOrderId}
- * REQUIRES x-myntra-xsrf-token header via getXsrfToken() — if null, halt with Activity Log message asking user to click around the page once first
+ * REQUIRES x-myntra-xsrf-token header via getXsrfToken()
  */
 export async function getInvoice(
   storePartnerId: number,
@@ -417,6 +473,8 @@ export async function getInvoice(
       xsrfToken: token,
     }
   );
+
+  checkMyntraResponseStatus(res.data);
 
   return {
     storePartnerId,

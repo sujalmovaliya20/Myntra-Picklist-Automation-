@@ -85,7 +85,10 @@ export type MessageType =
   | 'GET_SESSION'
   | 'LOGOUT'
   | 'GET_SELLER_CONTEXT'
-  | 'SELLER_CONTEXT_UPDATED';
+  | 'SELLER_CONTEXT_UPDATED'
+  | 'CHECK_CONCURRENCY_GUARD'
+  | 'SET_CONCURRENCY_GUARD'
+  | 'CLEAR_CONCURRENCY_GUARD';
 
 export interface ExtensionMessage<T = any> {
   type: MessageType;

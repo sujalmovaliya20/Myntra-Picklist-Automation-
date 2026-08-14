@@ -8,7 +8,8 @@
     "build:popup": "vite build",
     "build:content": "vite build --config vite.config.content.ts",
     "build:background": "vite build --config vite.config.background.ts",
-    "build": "npm run build:popup && npm run build:content && npm run build:background",
+    "build:injected": "vite build --config vite.config.injected.ts",
+    "build": "npm run build:popup && npm run build:content && npm run build:background && npm run build:injected",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "format": "prettier --write \"src/**/*.{ts,tsx,css,json}\" \"public/**/*.json\""
   },

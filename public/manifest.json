@@ -36,5 +36,11 @@
   "host_permissions": [
     "https://mdirect.myntrainfo.com/*",
     "https://partnersapi.myntrainfo.com/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["injected/xsrf-interceptor.js"],
+      "matches": ["https://mdirect.myntrainfo.com/*"]
+    }
   ]
 }

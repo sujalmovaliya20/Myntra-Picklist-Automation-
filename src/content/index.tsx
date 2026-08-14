@@ -81,46 +81,24 @@ const ContentScriptApp: React.FC = () => {
 // Extracted seller context helper for Myntra Direct portal
 function getSellerContext() {
   try {
-    const localStorageSessionKeys = ['session_token', 'user_token', 'authToken', 'token'];
-    const cookieSessionKeys = ['seller_session', 'JSESSIONID'];
+    const warehouseId = localStorage.getItem('warehouseId') || localStorage.getItem('warehouse_id');
+    const ownerId = localStorage.getItem('ownerId') || localStorage.getItem('owner_id') || localStorage.getItem('sellerId');
 
-    let hasSession = false;
-
-    for (const key of localStorageSessionKeys) {
-      if (localStorage.getItem(key)) {
-        hasSession = true;
-        break;
-      }
-    }
-
-    if (!hasSession) {
-      const cookies = document.cookie.split(';');
-      for (const cookie of cookies) {
-        const name = cookie.split('=')[0].trim();
-        if (cookieSessionKeys.includes(name)) {
-          hasSession = true;
-          break;
-        }
-      }
-    }
-
-    if (!hasSession) {
+    if (!warehouseId && !ownerId) {
       return { status: 'NOT_LOGGED_IN' };
     }
 
-    const warehouseId = localStorage.getItem('warehouseId') || localStorage.getItem('warehouse_id') || '';
-    const sellerId = localStorage.getItem('ownerId') || localStorage.getItem('owner_id') || localStorage.getItem('sellerId') || '';
     const warehouseName = localStorage.getItem('warehouseName') || localStorage.getItem('warehouse_name') || '';
 
     return {
       status: 'CONNECTED',
       storePartnerId: '',
       warehouseId: warehouseId || '',
-      sellerId: sellerId || '',
+      sellerId: ownerId || '',
       warehouseName,
     };
-  } catch (err: any) {
-    return { status: 'ERROR', error: err.message };
+  } catch (e) {
+    return { status: 'NOT_LOGGED_IN' };
   }
 }
 

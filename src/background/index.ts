@@ -24,11 +24,24 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
   });
 });
 
-// Listen for tab URL updates to track loaded Myntra tabs
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.url && tab.url.includes('mdirect.myntrainfo.com')) {
-    lastActiveMyntraTabId = tabId;
-    log('Tracked updated Myntra tab:', lastActiveMyntraTabId);
+// Session storage helper for concurrency guard
+const getStorageSession = () => {
+  if (typeof chrome !== 'undefined' && chrome.storage) {
+    return chrome.storage.session || chrome.storage.local;
+  }
+  return null;
+};
+
+// Clean up session concurrency guard when an automated tab is closed
+chrome.tabs.onRemoved.addListener((tabId) => {
+  const sessionStore = getStorageSession();
+  if (sessionStore) {
+    sessionStore.get('automationActiveTabId', (res) => {
+      if (res?.automationActiveTabId === tabId) {
+        sessionStore.remove('automationActiveTabId');
+        log('Cleared automationActiveTabId because tab closed:', tabId);
+      }
+    });
   }
 });
 
@@ -238,6 +251,51 @@ async function handleMessage(message: ExtensionMessage, sender: chrome.runtime.M
           queryAndRequest();
         }
       });
+    }
+
+    case 'CHECK_CONCURRENCY_GUARD': {
+      const currentTabId = sender.tab?.id;
+      return new Promise((resolve) => {
+        const sessionStore = getStorageSession();
+        if (!sessionStore) {
+          resolve({ isBlocked: false });
+          return;
+        }
+        sessionStore.get('automationActiveTabId', (res) => {
+          const activeTabId = res?.automationActiveTabId;
+          if (activeTabId && currentTabId && activeTabId !== currentTabId) {
+            chrome.tabs.get(activeTabId, (tab) => {
+              if (chrome.runtime.lastError || !tab) {
+                sessionStore.remove('automationActiveTabId');
+                resolve({ isBlocked: false });
+              } else {
+                resolve({ isBlocked: true, activeTabId });
+              }
+            });
+          } else {
+            resolve({ isBlocked: false });
+          }
+        });
+      });
+    }
+
+    case 'SET_CONCURRENCY_GUARD': {
+      const currentTabId = sender.tab?.id;
+      const sessionStore = getStorageSession();
+      if (sessionStore && currentTabId) {
+        await sessionStore.set({ automationActiveTabId: currentTabId });
+        log('Set automationActiveTabId:', currentTabId);
+      }
+      return { success: true };
+    }
+
+    case 'CLEAR_CONCURRENCY_GUARD': {
+      const sessionStore = getStorageSession();
+      if (sessionStore) {
+        await sessionStore.remove('automationActiveTabId');
+        log('Cleared automationActiveTabId');
+      }
+      return { success: true };
     }
 
     default:
